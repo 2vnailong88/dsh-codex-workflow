@@ -11,6 +11,8 @@ const local = join(homedir(), '.dsh-codex-workflow');
 const buildFile = join(local, 'build.json');
 const build = existsSync(buildFile) ? JSON.parse(readFileSync(buildFile, 'utf8').replace(/^\uFEFF/, '')) : {};
 export const buildRoot = build.root;
+export const verificationOutputs = Object.entries(build.verificationOutputs ?? {})
+  .find(([repo]) => repo.toLowerCase() === config.repository.toLowerCase())?.[1] ?? [];
 if (buildRoot !== undefined) check(isAbsolute(buildRoot) && statSync(buildRoot).isDirectory(), 'Invalid build.json root');
 export const gradleHome = join(buildRoot ?? local, 'gradle-home');
 

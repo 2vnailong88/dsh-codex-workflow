@@ -113,6 +113,12 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 - `root` 应是预先建立的私有绝对路径，放在沙箱可以解析的父目录下。请限制其他用户对构建目录的访问，不要使用公共可写目录。插件在其中创建隔离克隆，并使用 `<root>/gradle-home`。会话配置、历史状态和诊断报告仍留在用户目录。
 - 用与目标分支一致的可信构建配置预热这个缓存。旧分支可能需要额外依赖。验证阶段始终离线运行。修改本地配置后重启 dsh。
 
+### 验证期间的构建产物
+
+插件在验证前保存暂存区的 `checkout-*.patch`，与本地任务状态放在一起。验证后直接核对 HEAD、暂存树和工作区，不会再次执行全量暂存。源码变动、新文件、删除、HEAD 或暂存区变化都会阻止提交。
+
+如果构建会重写已跟踪的二进制文件，可在本地 `build.json` 增加 `"verificationOutputs": {"owner/repo": ["assets/helper.exe"]}`。路径必须与仓库相对路径精确匹配，限 exe、dll、jar、so 和 dylib。仅允许未暂存的二进制内容变更，生成物留在隔离副本中，提交仍使用验证前的暂存树。默认不排除文件。
+
 ### 离线依赖与独立回归测试
 
 若报错为 `No cached version`，请按消息中的依赖坐标检查插件的 Gradle 缓存。系统默认缓存可能与它不同。可以在可信环境用相同 Gradle 版本单独解析依赖，复制对应的 `caches/modules-2` 到 `<Gradle 用户目录>/offline-dependencies/modules-2`，排除锁文件和 `gc.properties`。插件检测到该目录后会将其父目录作为 `GRADLE_RO_DEP_CACHE` 传入 Codex。验证仍使用 `--offline`，不会联网执行 PR 脚本。

@@ -8,7 +8,7 @@ import { locked, main, saveState } from './dsh.mjs';
 import { branchFor, feedback, github, marker, reviewMarker } from './github.mjs';
 import { reviewPayload, reviewPrompt, reviewStep } from './review.mjs';
 import { config, retryRead, run } from './runtime.mjs';
-import { buildSucceeded, codex, standaloneTests, subagent } from './subagent.mjs';
+import { buildSucceeded, codex, standaloneTests, subagent, verifyCheckout } from './subagent.mjs';
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'codex-test-'));
@@ -308,4 +308,32 @@ test('offline cache misses surface exact dependency coordinates even with a gene
     return JSON.stringify({ ...buildEvent, item: { ...buildEvent.item, exit_code: 1, status: 'failed',
       aggregated_output: 'No cached version of org.example:widget:1.2+3 available for offline mode.' } });
   }), /org\.example:widget:1\.2\+3/);
+});
+
+test('verification preserves staged fixes and excludes only opted-in binary outputs', t => {
+  const cwd = scratch(t);
+  const git = (...args) => run('git', args, { cwd }).trim();
+  const write = (file, data) => writeFileSync(join(cwd, file), data);
+  git('init', '-b', 'main');
+  write('helper.exe', Buffer.from([0, 1]));
+  write('code.java', 'original\n');
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base');
+  const head = git('rev-parse', 'HEAD');
+  write('code.java', 'fix\n');
+  git('add', '.');
+  const tree = git('write-tree');
+  const verify = (allowed = ['helper.exe']) => verifyCheckout(cwd, head, tree, allowed);
+  write('helper.exe', Buffer.from([0, 2]));
+  assert.throws(() => verify([]), /helper.exe/);
+  assert.deepEqual(verify(), ['helper.exe']);
+  assert.equal(git('diff', '--cached', '--name-only'), 'code.java');
+  write('code.java', 'edited\n');
+  assert.throws(() => verify(['helper.exe', 'code.java']), /code.java/);
+  write('code.java', 'fix\n');
+  write('extra', 'unexpected');
+  assert.throws(() => verify(), /extra/);
+  git('add', '.');
+  assert.throws(() => verify(), /Index changed/);
+  assert.throws(() => verifyCheckout(cwd, 'wrong', tree), /HEAD changed/);
 });
