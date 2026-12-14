@@ -110,6 +110,8 @@ export function agentEnv(provider) {
   for (const name of allowed) if (process.env[name]) env[name] = process.env[name];
   if (provider === 'codex') {
     env.GRADLE_USER_HOME = gradleHome;
+    const extra = join(gradleHome, 'offline-dependencies');
+    if (existsSync(join(extra, 'modules-2'))) env.GRADLE_RO_DEP_CACHE = extra;
     configureJava(env, build.javaHome);
   }
   return env;

@@ -113,6 +113,12 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 - `root` 应是预先建立的私有绝对路径，放在沙箱可以解析的父目录下。请限制其他用户对构建目录的访问，不要使用公共可写目录。插件在其中创建隔离克隆，并使用 `<root>/gradle-home`。会话配置、历史状态和诊断报告仍留在用户目录。
 - 用与目标分支一致的可信构建配置预热这个缓存。旧分支可能需要额外依赖。验证阶段始终离线运行。修改本地配置后重启 dsh。
 
+### 离线依赖与独立回归测试
+
+若报错为 `No cached version`，请按消息中的依赖坐标检查插件的 Gradle 缓存。系统默认缓存可能与它不同。可以在可信环境用相同 Gradle 版本单独解析依赖，复制对应的 `caches/modules-2` 到 `<Gradle 用户目录>/offline-dependencies/modules-2`，排除锁文件和 `gc.properties`。插件检测到该目录后会将其父目录作为 `GRADLE_RO_DEP_CACHE` 传入 Codex。验证仍使用 `--offline`，不会联网执行 PR 脚本。
+
+独立的 Java `main()` 不会被标准测试任务自动发现。插件要求 Codex 优先使用已有测试框架，或为独立测试配置单独的源集，并把执行断言的 `JavaExec` 任务接入 `check`。对于从补丁中识别到的新增独立测试，验证阶段须报告对应任务路径，插件会核对最后一次构建日志中该任务确实执行。其他任务显示 `NO-SOURCE` 不影响判断。缺少执行记录或 Gradle 明确报告未发现测试时，Codex 最多追加一次本地修订并重新验证。失败时不会推送。
+
 ## 自动审查与改进
 
 ### 一次性配置

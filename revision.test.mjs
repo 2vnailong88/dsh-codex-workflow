@@ -170,7 +170,7 @@ test('existing PR round trip with real Git, stdin review, simulated CLI and GitH
   git('clone', '--bare', '.', remote);
   const original = git('rev-parse', 'HEAD');
   const target = notes(page(original));
-  let edits = 0, pushes = 0;
+  let edits = 0, pushes = 0, verifies = 0;
   const job = { target, dir, iteration: { document: { text: 'Always preserve colors' }, round: 1 },
     session: [{ role: 'user', text: 'Preserve colors' }], read: async () => target,
     async executeJob(input) {
@@ -200,7 +200,7 @@ test('existing PR round trip with real Git, stdin review, simulated CLI and GitH
           writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result));
           return JSON.stringify({ type: 'item.completed', item: { type: 'command_execution',
             command: 'sh gradlew build --no-daemon --offline', status: 'completed',
-            exit_code: 0, aggregated_output: 'BUILD SUCCESSFUL' } });
+            exit_code: 0, aggregated_output: verifies === 2 ? '> Task :pixelChecks\nBUILD SUCCESSFUL' : 'BUILD SUCCESSFUL' } });
         }));
 
       function simulate(task, cwd, context) {
@@ -215,18 +215,26 @@ test('existing PR round trip with real Git, stdin review, simulated CLI and GitH
           assert.equal(context.assessment.decisions[0].choice, 'accept');
           edits++;
           assert.deepEqual(context.spec.session, job.session);
-          writeFileSync(join(cwd, 'file.txt'), 'red\n');
+          if (edits === 1) {
+            writeFileSync(join(cwd, 'file.txt'), 'red\n');
+            writeFileSync(join(cwd, 'PixelTest.java'), 'class PixelTest { public static void main(String[] args) {} }\n');
+          } else {
+            assert.match(context.summary, /Corrected/);
+            writeFileSync(join(cwd, 'build.gradle'), "check.dependsOn 'pixelChecks'\n");
+          }
           return { summary: 'Corrected color', blocked: false };
         }
         assert.equal(task, 'verify');
         assert.match(context.patch, /\+red/);
-        return { tests: 'test ok', selfReview: 'checked', passed: true };
+        verifies++;
+        return { tests: 'test ok', selfReview: 'checked', passed: true, regressionTasks: [':pixelChecks'] };
       }
     } };
   await assert.rejects(revise(job), /lost push response/);
   const result = await revise(job);
   assert.equal((await revise(job)).sha, result.sha);
-  assert.equal(edits, 1);
+  assert.equal(edits, 2);
+  assert.equal(verifies, 2);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'feature/render'), result.sha);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'feature/render^'), original);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'main'), git('rev-parse', 'main'));

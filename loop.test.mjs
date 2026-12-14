@@ -8,7 +8,7 @@ import { locked, main, saveState } from './dsh.mjs';
 import { branchFor, feedback, github, marker, reviewMarker } from './github.mjs';
 import { reviewPayload, reviewPrompt, reviewStep } from './review.mjs';
 import { config, retryRead, run } from './runtime.mjs';
-import { buildSucceeded, codex, subagent } from './subagent.mjs';
+import { buildSucceeded, codex, standaloneTests, subagent } from './subagent.mjs';
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'codex-test-'));
@@ -285,4 +285,27 @@ test('check successful Gradle execution and bound transient read retries', async
   await assert.rejects(retryRead(() => { throw new Error('HTTP 502'); }, 3, ms => sleeps.push(ms)));
   assert.deepEqual(sleeps, [1000, 2000, 4000]);
   await assert.rejects(retryRead(() => { throw new Error('HTTP 403'); }, 3, () => assert.fail('retry')));
+});
+
+test('standalone regression checks require executed tasks on the last successful build', () => {
+  const patch = '+++ b/src/regression/java/a/Sample.java\n+public static void main(String[] args) {}';
+  assert.deepEqual(standaloneTests(patch), ['src/regression/java/a/Sample.java']);
+  assert.deepEqual(standaloneTests(patch.replace('regression', 'main')), []);
+  const event = (suffix, exit_code = 0) => JSON.stringify({ ...buildEvent, item: { ...buildEvent.item,
+    exit_code, aggregated_output: '> Task :test NO-SOURCE\r\n> Task :pixelChecks' + suffix + '\r\nBUILD SUCCESSFUL' } });
+  assert.equal(buildSucceeded(event(''), [':pixelChecks']), true);
+  for (const suffix of [' SKIPPED', ' NO-SOURCE', ' UP-TO-DATE', ' FAILED', 'Other']) {
+    assert.equal(buildSucceeded(event(suffix), [':pixelChecks']), false);
+  }
+  assert.equal(buildSucceeded(event('') + '\n' + event('', 1), [':pixelChecks']), false);
+});
+
+test('offline cache misses surface exact dependency coordinates even with a generic model report', t => {
+  const cwd = mkdtempSync(join(scratch(t), 'checkout-'));
+  assert.throws(() => codex('verify', cwd, 'Verify', {}, (_, args) => {
+    writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify({
+      passed: false, tests: 'Failed', selfReview: 'ok' }));
+    return JSON.stringify({ ...buildEvent, item: { ...buildEvent.item, exit_code: 1, status: 'failed',
+      aggregated_output: 'No cached version of org.example:widget:1.2+3 available for offline mode.' } });
+  }), /org\.example:widget:1\.2\+3/);
 });
