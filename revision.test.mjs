@@ -61,8 +61,8 @@ test('only unresolved current-head Codex threads on your open same-repo PR quali
 
 test('slash command and model preparation share one session-specific, expiring single-use confirmation', async () => {
   const calls = [];
-  let time = 0;
-  const cmd = commands({ resolve: () => cfg, read: async () => target, now: () => time,
+  let time = 0, hooks;
+  const cmd = commands({ jobs: () => ({ start(spec) { hooks = spec.run(); return 'job'; } }), resolve: () => cfg, read: async () => target, now: () => time,
     run: async job => { calls.push(job); return { number: 42, url: 'link', sha: head, report: {
       selfReview: 'ok', tests: 'Gradle OK', summary: 'color' } }; } });
   const submit = (rawInput, who = agent('current')) => cmd.definition.handler({
@@ -83,7 +83,8 @@ test('slash command and model preparation share one session-specific, expiring s
   const plan = await cmd.prepare(agent('current'), cfg, 42);
   const action = plan.command.slice('/codex-workflow '.length);
   const pushed = await submit(action);
-  assert.match(pushed.text, /Gradle OK/);
+  assert.match(pushed.text, /后台/);
+  assert.match((await hooks.done).result, /Gradle OK/);
   assert.equal((await submit(action)).kind, 'error');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].session[0].text, 'Preserve colors');
@@ -114,6 +115,10 @@ test('Codex block reason reaches the operator without exposing credentials', t =
   }
   assert.throws(() => blocked('Approval\nunavailable'), /Implementation blocked. Approval unavailable/);
   assert.throws(() => blocked('token=private'), error => !error.message.includes('private'));
+  assert.throws(() => codex('verify', dir, 'Verify', {}, (_, args) => {
+    writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify({
+      passed: false, tests: 'Invalid JAVA_HOME', selfReview: 'ok' }));
+  }), /Invalid JAVA_HOME/);
 });
 
 test('resolved review, changed head and cancellation all prevent publication', async t => {

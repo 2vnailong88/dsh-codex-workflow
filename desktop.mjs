@@ -185,6 +185,7 @@ export function registerDesktop(ctx, form, readSnapshot) {
   let inbox, inboxKey;
   const jobs = workflows(ctx);
   const revisions = commands({
+    jobs: () => ctx.get?.('jobs'),
     resolve: (agent, signal) => workspace(ctx, { agent, signal }, settings()),
     // In PTC sessions only run_code is callable through the model's registry.
     // Native commands and codex_reviews share the same read-only GitHub adapter.

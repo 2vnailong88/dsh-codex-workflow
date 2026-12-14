@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { branchFor } from './github.mjs';
 import { instructions as iterationInstructions, projectDocument } from './guidance.mjs';
-import { agentEnv, check, config, gradleHome, nonempty, retryRead, run, secret } from './runtime.mjs';
+import { agentEnv, buildRoot, check, config, gradleHome, nonempty, retryRead, run, secret } from './runtime.mjs';
 
 const text = { type: 'string' };
 const list = { type: 'array', items: text };
@@ -48,8 +48,13 @@ export function bridgeOptions(env) {
     '-c', 'shell_environment_policy.exclude=["DSHCW_MCP_TOKEN","CODEX_API_KEY"]'];
 }
 
-export function codex(task, cwd, instructions, context, exec = run) {
-  const output = mkdtempSync(join(cwd, '..', task + '-'));
+function diagnostic(value) {
+  return nonempty(value) && !secret.test(value)
+    ? value.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 260) + ' ' : '';
+}
+
+export function codex(task, cwd, instructions, context, exec = run, reports = join(cwd, '..')) {
+  const output = mkdtempSync(join(reports, task + '-'));
   const properties = schemas[task];
   const schema = join(output, 'schema.json');
   const message = join(output, 'result.json');
@@ -87,13 +92,13 @@ export function codex(task, cwd, instructions, context, exec = run) {
   if (task === 'assess') {
     validateAssessment(result, context.review.notes);
   } else if (task === 'verify') {
-    check(result.passed === true && nonempty(result.selfReview) && nonempty(result.tests)
-      && buildSucceeded(events), 'Self-review or Gradle verification failed. See ' + message);
+    if (result.passed !== true || !nonempty(result.selfReview) || !nonempty(result.tests)) {
+      throw new Error('自审或构建未通过。' + diagnostic(result.tests) + 'See ' + message);
+    }
+    check(buildSucceeded(events), '未找到独立且成功的离线 Gradle 构建记录。See ' + message);
   } else if (task === 'edit') {
     if (result.blocked !== false || !nonempty(result.summary)) {
-      const reason = nonempty(result.summary) && !secret.test(result.summary)
-        ? result.summary.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 240) : '';
-      throw new Error('Implementation blocked. ' + (reason ? reason + ' ' : '') + 'See ' + message);
+      throw new Error('Implementation blocked. ' + diagnostic(result.summary) + 'See ' + message);
     }
   } else {
     check(nonempty(result.title) && result.title.length <= 200 && nonempty(result.prompt)
@@ -131,14 +136,15 @@ function stage(cwd) {
   return git(cwd, 'write-tree');
 }
 
-export function subagent(dir, invoke = codex, remote = 'https://github.com/' + config.repository + '.git', existingBranch) {
+export function subagent(dir, invoke, remote = 'https://github.com/' + config.repository + '.git', existingBranch) {
+  invoke ??= (task, cwd, prompt, context) => codex(task, cwd, prompt, context, run, dir);
   if (existingBranch !== undefined) git(dir, 'check-ref-format', '--branch', existingBranch);
   const ref = key => 'refs/heads/' + (existingBranch ?? branchFor(key));
   const tip = key => retryRead(() => git(dir, 'ls-remote', '--refs', remote, ref(key)).split('\t')[0]);
 
   // Never reset an interrupted attempt or use the operator's working tree.
   function clone() {
-    const cwd = mkdtempSync(join(dir, 'checkout-'));
+    const cwd = mkdtempSync(join(remote.startsWith('https://') && buildRoot ? buildRoot : dir, 'checkout-'));
     git(dir, 'clone', '--no-tags', '--no-checkout', '--branch', existingBranch ?? config.base, remote, cwd);
     return cwd;
   }

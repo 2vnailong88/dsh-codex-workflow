@@ -74,7 +74,7 @@ export function statusText(state) {
 }
 
 export async function cycle({ initial, cfg, read, executeJob, signal, session, sessionId,
-  post = request, fix = revise, dir = cycleDir(initial), now = Date.now,
+  post = request, fix = revise, progress, dir = cycleDir(initial), now = Date.now,
   delay = ms => sleep(ms, undefined, { signal }), firstRequest = true }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return locked(dir, async () => {
@@ -85,6 +85,7 @@ export async function cycle({ initial, cfg, read, executeJob, signal, session, s
     const record = (phase, reason = '') => {
       Object.assign(state, { phase, reason });
       saveState(dir, state);
+      progress?.(state);
       return state;
     };
     const current = async () => {

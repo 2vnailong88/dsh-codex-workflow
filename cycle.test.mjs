@@ -141,12 +141,65 @@ test('direct slash starts once from session context and reports a clean head wit
     read: async (repo, number) => {
     assert.equal(repo, repository); assert.equal(number, 2); return current;
   }, executeJob: () => assert.fail('no new commit') });
+  let notice;
   const invoke = (rawInput, text = 'PR #2') => cmd.definition.handler({ rawInput, signal: new AbortController().signal,
-    agent: { session: { id: 'demo', readonlyView: () => ({ seq: 1, readEvents: () => [
+    agent: { status: 'idle', followup: message => notice.resolve(message), inject: () => assert.fail(),
+      session: { id: 'demo', readonlyView: () => ({ seq: 1, readEvents: () => [
       { type: 'user/message', data: { source: 'user', content: [{ type: 'text', text }] } }] }) } } });
-  for (const input of ['', 'start', 'start #2']) assert.match((await invoke(input)).text, /人工审查/);
-  assert.match((await invoke('start', 'new PR')).text, /人工审查/);
+  for (const [input, text] of [[''], ['start'], ['start #2'], ['start', 'new PR']]) {
+    notice = Promise.withResolvers();
+    assert.match((await invoke(input, text)).text, /后台/);
+    const result = await notice.promise;
+    assert.equal(result.source.form, 'notice');
+    assert.match(result.content[0].text, /人工审查/);
+  }
   assert.match((await invoke('start', '#1 #2')).text, /没有唯一/);
   assert.match((await invoke('status')).text, /人工审查/);
+  cmd.close();
+});
+
+test('background command releases the composer before GitHub, survives UI abort and supports stop', async () => {
+  let hooks, started = 0, running;
+  const request = new AbortController();
+  const cmd = commands({
+    resolve: () => ({ ...options(), repository }),
+    jobs: () => ({ start(spec) {
+      assert.equal(spec.owner, 'first');
+      started++;
+      hooks = spec.run();
+      return 'job';
+    } }),
+    read: async (_, number, signal) => {
+      running = signal;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    },
+  });
+  const invoke = (rawInput, signal = new AbortController().signal) => cmd.definition.handler({
+    rawInput, signal, agent: { session: { id: 'first', readonlyView: () => ({ seq: 0, readEvents: () => [] }) } },
+  });
+  assert.match((await invoke('start 42', request.signal)).text, /后台/);
+  request.abort();
+  assert.match((await invoke('status')).text, /#42/);
+  assert.equal(running.aborted, false);
+  assert.equal((await invoke('start 42')).kind, 'error');
+  assert.equal(started, 1);
+  assert.match((await invoke('stop')).text, /停止/);
+  assert.equal((await hooks.done).status, 'killed');
+  assert.match((await invoke('status')).text, /取消/);
+  cmd.close();
+});
+
+test('a preset without a job controller delivers a failure notice to the busy original session', async () => {
+  const notice = Promise.withResolvers();
+  const cmd = commands({
+    resolve: () => ({ ...options(), repository }),
+    jobs: () => ({ start() { throw Object.assign(Error('unavailable'), { code: 'JOB_CONTROLLER_UNAVAILABLE' }); } }),
+    read: async () => { throw Error('GitHub read failed'); },
+  });
+  const agent = { status: 'running', followup: () => assert.fail(), inject: notice.resolve,
+    session: { id: 'original', readonlyView: () => ({ seq: 0, readEvents: () => [] }) } };
+  const result = await cmd.definition.handler({ agent, signal: new AbortController().signal, rawInput: 'start 42' });
+  assert.match(result.text, /后台/);
+  assert.match((await notice.promise).content[0].text, /#42.*GitHub read failed/);
   cmd.close();
 });

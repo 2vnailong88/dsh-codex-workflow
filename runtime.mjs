@@ -1,13 +1,18 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { isAbsolute, join, win32 } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
 if (process.env.DSH_WORKFLOW_REPO) config.repository = process.env.DSH_WORKFLOW_REPO;
 if (process.env.DSH_WORKFLOW_BASE) config.base = process.env.DSH_WORKFLOW_BASE;
-export const gradleHome = join(homedir(), '.dsh-codex-workflow', 'gradle-home');
+const local = join(homedir(), '.dsh-codex-workflow');
+const buildFile = join(local, 'build.json');
+const build = existsSync(buildFile) ? JSON.parse(readFileSync(buildFile, 'utf8').replace(/^\uFEFF/, '')) : {};
+export const buildRoot = build.root;
+if (buildRoot !== undefined) check(isAbsolute(buildRoot) && statSync(buildRoot).isDirectory(), 'Invalid build.json root');
+export const gradleHome = join(buildRoot ?? local, 'gradle-home');
 
 export function check(ok, message) {
   if (!ok) throw new Error(message);
@@ -83,6 +88,19 @@ export function run(command, args, { cwd, input, env, timeout = 90_000 } = {}) {
   return result.stdout;
 }
 
+export function configureJava(env, javaHome, platform = process.platform, exists = isFile) {
+  if (!javaHome) return;
+  const path = platform === 'win32' ? win32 : { join, isAbsolute };
+  const bin = path.join(javaHome, 'bin');
+  const ext = platform === 'win32' ? '.exe' : '';
+  check(path.isAbsolute(javaHome) && ['java', 'javac'].every(exe => exists(path.join(bin, exe + ext))),
+    'Invalid JDK in .dsh-codex-workflow/build.json (javaHome).');
+  const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH';
+  for (const name of Object.keys(env)) if (name.toUpperCase() === 'JAVA_HOME') delete env[name];
+  env.JAVA_HOME = javaHome;
+  env[key] = bin + (platform === 'win32' ? ';' : ':') + (env[key] ?? '');
+}
+
 // Keep provider credentials separate. Run the worker in a dedicated OS account
 // for isolation from credential stores and other files in the user's home.
 export function agentEnv(provider) {
@@ -90,7 +108,10 @@ export function agentEnv(provider) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => system.test(name)));
   const allowed = provider === 'dsh' ? ['DSH_HOME', 'DEEPSEEK_API_KEY'] : ['CODEX_HOME', 'CODEX_API_KEY'];
   for (const name of allowed) if (process.env[name]) env[name] = process.env[name];
-  if (provider === 'codex') env.GRADLE_USER_HOME = gradleHome;
+  if (provider === 'codex') {
+    env.GRADLE_USER_HOME = gradleHome;
+    configureJava(env, build.javaHome);
+  }
   return env;
 }
 

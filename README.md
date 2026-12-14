@@ -59,7 +59,11 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 | `/codex-workflow stop` | 请求停止当前任务。已经发出的评论或提交不会撤回 |
 | `/codex-workflow preview 42` 或 `/codex-workflow 42` | 只预览。若只想修订一轮，使用预览给出的限时确认码。用 `cancel` 取消待确认的预览 |
 
+**命令提交后可以继续聊天。** dsh 把斜杠命令记入命令记录，不会把它当作普通提示词再发送给模型。启动和单轮确认会先返回后台任务回执，完成、失败或停止后再向原会话发送结果。支持 Jobs 的会话使用 dsh 原生后台任务，缺少任务控制器的预设使用会话通知。修订只使用启动时截取的会话上下文，后续消息不会改变本轮任务。
+
 **启动命令即授权**插件在对应 PR 发表评论请求审查、将相关上下文交给 Codex CLI 并推送通过验证的修改。保持 dsh 和原会话运行。等待期间无需逐轮确认。模型工具 `codex_workflow prepare` 只能预览。外部提及、监听和收件箱都不能启动这个循环。新任务的 `publish` 和提及的 `autoReply` 开关独立控制相应功能。
+
+如果验证未通过，先看 `/codex-workflow status` 的测试摘要和本地报告路径。确认构建环境可用后，用同一条启动命令重新核对当前 PR。原来的失败记录不会被当作通过。
 
 **目标识别**依次使用明确编号、会话绑定、对话中的编号和当前 Git 分支对应的开放 PR。出现歧义时请明确指定编号。插件核对工作区的 GitHub origin，仅处理当前 gh 账号在同仓库创建的开放 PR。默认分支、目标分支以及 `codex/dsh-*` 受管分支不能被接管。
 
@@ -94,13 +98,28 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 
 插件在每轮评估、修改和自审时通过 Codex CLI 的 `developer_instructions` 提供修订方法。可选的本机 `~/.dsh-codex-workflow/iteration-prompt.txt` 可替换默认方法，最多 24,000 字符。这里仅放通用提示词，不要放凭据或私密内容。命令行参数可能被本机其他进程看到。范围、输出格式、权限和验证约束始终生效。
 
+### 可选的本机构建配置
+
+当桌面进程继承了过期的 `JAVA_HOME`，或 Windows 沙箱中的 Java 可以读取 JAR 却在 `toRealPath` 处抛出 `AccessDeniedException`，可在用户主目录下创建 `.dsh-codex-workflow/build.json`。两个字段均可省略，示例路径需换成本机实际路径。
+
+```json
+{
+  "javaHome": "C:/Program Files/Java/latest/jdk-25",
+  "root": "C:/ProgramData/my-private-build-folder"
+}
+```
+
+- `javaHome` 应包含 `bin/java` 和 `bin/javac`。配置只传给 Codex 子进程，优先于桌面应用继承的环境变量。
+- `root` 应是预先建立的私有绝对路径，放在沙箱可以解析的父目录下。请限制其他用户对构建目录的访问，不要使用公共可写目录。插件在其中创建隔离克隆，并使用 `<root>/gradle-home`。会话配置、历史状态和诊断报告仍留在用户目录。
+- 用与目标分支一致的可信构建配置预热这个缓存。旧分支可能需要额外依赖。验证阶段始终离线运行。修改本地配置后重启 dsh。
+
 ## 自动审查与改进
 
 ### 一次性配置
 
 1. 在目标仓库的默认分支上，把 [示例工作流](examples/dsh-review.yml) 保存为 `.github/workflows/dsh-review.yml`。将本插件的 `review.mjs`、`review.schema.json`、`github.mjs`、`runtime.mjs` 和 `config.json` 放到该仓库的 `tools/dsh/`。插件设置中的 `base` 要与默认分支一致。
 2. 在目标仓库的 Actions 设置中，把变量 `DSH_AUTHOR` 设为创建 PR 的 GitHub 登录名，将 `OPENAI_API_KEY` 保存为密钥。确认仓库允许 GitHub Actions 提交 PR 审批，并检查其他工作流和分支保护规则。示例使用 `pull_request_target`，只检出可信的默认分支。不要在这个工作流中检出或执行 PR 代码。
-3. 在可信的隔离环境中配置好 `dsh headless`、Git 提交身份、HTTPS 推送权限和项目所需的 JDK。将 `GRADLE_USER_HOME` 设为用户主目录下的 `.dsh-codex-workflow/gradle-home`，用可信的 Gradle Wrapper 执行一次 `build` 预热依赖。之后每轮都要通过自审、相关测试和离线构建 `build --no-daemon --offline` 才能推送。
+3. 在可信的隔离环境中配置好 `dsh headless`、Git 提交身份、HTTPS 推送权限和项目所需的 JDK。将 `GRADLE_USER_HOME` 设为用户主目录下的 `.dsh-codex-workflow/gradle-home`。若配置了自定义构建目录，改用其中的 `gradle-home`。用可信的 Gradle Wrapper 执行一次 `build` 预热依赖。之后每轮都要通过自审、相关测试和离线构建 `build --no-daemon --offline` 才能推送。
 4. 在用户主目录的 `.dsh-codex-workflow/bridge.json` 中设置 `"publish": true`，允许 Desktop 发起的任务创建 Issue、推送分支和创建草稿 PR。这项权限与 `autoReply` 相互独立。首次配置可以使用以下内容，已有文件请保留原有授权列表。
 
 ```json

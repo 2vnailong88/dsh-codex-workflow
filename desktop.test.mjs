@@ -7,7 +7,7 @@ import { cached, collect, refresh, syncOne } from './inbox.mjs';
 import { capabilities, openBridge, permissions, sharedSkill } from './bridge.mjs';
 import { apply, inboxControl, registerDesktop } from './desktop.mjs';
 import { feedback } from './github.mjs';
-import { config, run, windowsCodex } from './runtime.mjs';
+import { config, configureJava, run, windowsCodex } from './runtime.mjs';
 import { bridgeOptions } from './subagent.mjs';
 
 function scratch(t) {
@@ -110,6 +110,13 @@ test('Windows desktop PATH without codex resolves the installed app across packa
   assert.throws(() => windowsCodex('', () => 'C:\\Missing', () => false), /codex.exe/);
 });
 
+test('build JDK is scoped to the worker and Windows Path is replaced case-insensitively', () => {
+  const env = { Path: 'existing', Java_Home: 'old' };
+  configureJava(env, 'C:\\tools\\jdk', 'win32', path => /^C:\\tools\\jdk\\bin\\javac?\.exe$/.test(path));
+  assert.deepEqual(env, { Path: 'C:\\tools\\jdk\\bin;existing', JAVA_HOME: 'C:\\tools\\jdk' });
+  assert.throws(() => configureJava(env, 'relative', 'win32'), /Invalid JDK/);
+});
+
 test('PTC slash preview, start and rechecks use the shared snapshot without dispatching model tools', async t => {
   const root = scratch(t);
   const cwd = join(root, 'checkout');
@@ -125,9 +132,15 @@ test('PTC slash preview, start and rechecks use the shared snapshot without disp
     if (previous === undefined) delete process.env.DSH_RUNS_DIR;
     else process.env.DSH_RUNS_DIR = previous;
   });
+  let hooks;
   let slash, dispatched = 0, reads = 0, changeRepo = false;
   const ctx = {
     effect: fn => cleanup.push(fn()),
+    get: name => name === 'jobs' && { start(spec) {
+      assert.equal(spec.owner, 'test');
+      hooks = spec.run({ updateProgress() {} });
+      return 'job-42';
+    } },
     inject: (_, fn) => fn({ commands: { register: cmd => { slash = cmd; } } }),
     workingDirectory: { ensure: async () => cwd },
     tools: {
@@ -148,13 +161,16 @@ test('PTC slash preview, start and rechecks use the shared snapshot without disp
   const signal = new AbortController().signal;
   const submit = rawInput => slash.handler({ agent, signal, rawInput });
   assert.equal((await submit('preview 42')).kind, 'success');
-  assert.match((await submit('start 42')).text, /人工审查/);
+  assert.equal(slash.recordInput, true);
+  assert.match((await submit('start 42')).text, /job-42/);
+  assert.match((await hooks.done).result, /人工审查/);
   assert.equal(reads, 4);
   const { json } = await registry.get('codex_reviews').execute({ mode: 'snapshot', pr: 42 }, { agent, signal });
   assert.equal(JSON.parse(json).head, head);
   assert.equal(reads, 5);
   changeRepo = true;
-  assert.match((await submit('start 42')).text, /工作区或仓库已变化/);
+  assert.match((await submit('start 42')).text, /后台/);
+  assert.match((await hooks.done).result, /工作区或仓库已变化/);
   assert.equal(reads, 6);
   assert.equal(dispatched, 0);
 });
