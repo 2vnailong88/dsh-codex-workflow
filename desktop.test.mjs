@@ -7,7 +7,7 @@ import { cached, collect, refresh, syncOne } from './inbox.mjs';
 import { capabilities, openBridge, permissions, sharedSkill } from './bridge.mjs';
 import { apply, inboxControl, registerDesktop } from './desktop.mjs';
 import { feedback } from './github.mjs';
-import { config, run } from './runtime.mjs';
+import { config, run, windowsCodex } from './runtime.mjs';
 import { bridgeOptions } from './subagent.mjs';
 
 function scratch(t) {
@@ -90,6 +90,24 @@ test('Desktop registers scoped tools, blocks other workspaces and releases resou
   await assert.rejects(registered.get('codex_reviews').execute({}, { agent: {} }), /local session/);
   for (const dispose of cleanup) dispose();
   assert.equal(registered.size, 0);
+});
+
+test('Windows prefers a native Codex on PATH and ignores checkout-relative entries', () => {
+  const seen = [];
+  const found = windowsCodex(';.\\bin;.;"C:\\CLI Tools";D:\\Other', () => assert.fail('unnecessary lookup'),
+    path => { seen.push(path); return true; });
+  assert.equal(found, 'C:\\CLI Tools\\codex.exe');
+  assert.deepEqual(seen, [found]);
+});
+
+test('Windows desktop PATH without codex resolves the installed app across package updates', () => {
+  for (const version of ['1.0', '2.0']) {
+    const root = 'D:\\Program Files\\WindowsApps\\OpenAI.Codex_' + version;
+    const exe = root + '\\app\\resources\\codex.exe';
+    assert.equal(windowsCodex('C:\\Windows;C:\\npm', () => root, path => path === exe), exe);
+  }
+  assert.throws(() => windowsCodex('', () => '', () => false), /找不到 Codex CLI/);
+  assert.throws(() => windowsCodex('', () => 'C:\\Missing', () => false), /codex.exe/);
 });
 
 test('PTC slash preview, start and rechecks use the shared snapshot without dispatching model tools', async t => {

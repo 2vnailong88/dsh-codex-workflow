@@ -3,7 +3,7 @@ import { mkdtempSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { agentEnv, check } from './runtime.mjs';
+import { agentEnv, check, codexExecutable } from './runtime.mjs';
 
 const execute = promisify(execFile);
 
@@ -20,7 +20,7 @@ export function answerFromEvents(text) {
 export async function generate(packet) {
   const cwd = mkdtempSync(join(tmpdir(), 'dsh-pr-'));
   try {
-    const job = execute('codex', [
+    const job = execute(codexExecutable(), [
       '--ask-for-approval', 'never', 'exec', '--ignore-user-config', '--ephemeral',
       '--skip-git-repo-check', '--sandbox', 'read-only', '--json', '-',
     ], { cwd, env: agentEnv('codex'), timeout: 300_000, windowsHide: true, maxBuffer: 4_000_000 });

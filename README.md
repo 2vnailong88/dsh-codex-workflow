@@ -28,7 +28,7 @@ flowchart TD
 
 ## 安装
 
-在 DeepSeek Harness（dsh）中安装前，请准备 Node.js 24、Git 和已登录的 GitHub CLI。生成回复或执行编码任务还需要可从 PATH 启动的原生 Codex CLI 和有效的 Codex 登录。建议先用 `gh api user --jq .login` 确认发言账号。
+在 DeepSeek Harness（dsh）中安装前，请准备 Node.js 24、Git 和已登录的 GitHub CLI。生成回复或执行编码任务还需要已登录的 Codex CLI。Windows 会先在 PATH 中查找 `codex.exe`，再查询当前用户安装的 Codex 桌面应用，使用其随附的 CLI。无需把带版本号的 WindowsApps 路径写入系统设置。其他系统使用 PATH 中的 `codex`。建议先用 `gh api user --jq .login` 确认发言账号。
 
 在 dsh 的插件管理页选择从 Git 安装，粘贴下列地址。不同版本的入口名称可能略有不同。
 
