@@ -1,0 +1,124 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { check } from './runtime.mjs';
+import { storage, prNumber } from './inbox.mjs';
+import { inspect, revise } from './revision.mjs';
+
+const secret = /(?:gh[pousr]_|github_pat_|sk-[\w-]{12}|Bearer\s+|-----BEGIN|(?:password|secret|api[_-]?key|token)\s*[:=])/i;
+
+// Only the current session's visible conversation. Exclude injected context,
+// tool results, attachments, reasoning and messages inherited from other agents.
+export async function conversation(session) {
+  const data = session.readonlyView();
+  const end = data.persistedEventCount ?? data.seq;
+  const events = await data.readEvents(Math.max(data.inheritedEventCount ?? 0, end - 250), end);
+  const messages = [];
+  let remaining = 16000;
+  for (const event of [...events].reverse()) {
+    if (!remaining || messages.length >= 24) break;
+    const user = event.type === 'user/message';
+    if (!user && event.type !== 'assistant/message') continue;
+    const msg = user ? event.data : event.data.message;
+    if (user && (msg.source?.kind ?? msg.source?.type ?? msg.source) !== 'user') continue;
+    const text = (msg.content ?? []).filter(b => b.type === 'text' && typeof b.text === 'string')
+      .map(b => b.text).join('\n').trim();
+    if (!text || secret.test(text)) continue;
+    const clipped = text.slice(0, Math.min(remaining, 3000));
+    messages.push({ role: user ? 'user' : 'assistant', text: clipped });
+    remaining -= clipped.length;
+  }
+  return messages.reverse();
+}
+
+export function candidates(messages, repository) {
+  const found = new Set();
+  for (const { text } of messages) {
+    const plain = text.replace(/https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi,
+      (_, repo, n) => repo.toLowerCase() === repository.toLowerCase() ? ' #' + n : '');
+    for (const match of plain.matchAll(/(?:^|[^\w/])(?:#|PR\s*#?)([1-9]\d{0,9})\b/gi)) found.add(Number(match[1]));
+  }
+  return [...found];
+}
+
+function bindings(cfg, session) {
+  return cfg.prs.filter(n => {
+    const path = join(storage(cfg.repository), 'mentions', String(n), 'binding.json');
+    return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).session === session.id;
+  });
+}
+
+const usage = '请指定 PR 编号，例如 /codex-workflow 123。';
+const clean = value => String(value).replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 1200);
+export function commands({ resolve, executeJob, read = inspect, run = revise, now = Date.now }) {
+  const plans = new Map();
+  const controller = new AbortController();
+  function close() { controller.abort(); plans.clear(); }
+
+  async function prepare(agent, cfg, number, signal) {
+    const { session } = agent;
+    check(session?.id, '需要一个有效的 dsh 会话。');
+    const messages = await conversation(session);
+    plans.delete(session.id);
+    if (number === undefined) {
+      const bound = bindings(cfg, session);
+      const options = bound.length ? bound : candidates(messages, cfg.repository);
+      if (options.length !== 1) return { status: 'choose', candidates: options,
+        text: (options.length ? '找到多个候选 ' + options.slice(0, 10).map(n => '#' + n).join('、') + '。' : '') + usage };
+      number = options[0];
+    }
+    const target = await read(cfg.repository, prNumber(number), signal);
+    const label = target.repository + ' #' + number + ' · ' + clean(target.title) + '\n'
+      + target.branch + ' → ' + target.base + ' · ' + target.head.slice(0, 12);
+    if (!target.notes.length) return { status: 'idle', pr: number,
+      text: label + '\n当前提交没有待处理的 Codex 行内意见。未修改代码。' };
+    const expires = now() + 10 * 60_000;
+    for (const [key, plan] of plans) if (plan.expires <= now()) plans.delete(key);
+    const token = randomBytes(5).toString('hex');
+    plans.set(session.id, { token, target, messages, expires });
+    const command = '/codex-workflow confirm ' + number + ' ' + token;
+    return { status: 'confirm', pr: number, head: target.head, command,
+      text: [label, target.notes.length + ' 条待处理的 Codex 审查意见',
+        ...target.notes.slice(0, 8).map(n => clean(n.path) + ':' + (n.line ?? '-') + ' ' + n.url),
+        ...(target.notes.length > 8 ? ['全部意见见 ' + target.url + '/files'] : []),
+        '确认后会把本会话最近 ' + messages.length + ' 条可见消息（可能截断）交给 Codex CLI，在独立克隆中修改、测试并推送到 ' + target.branch + '。',
+        '请在本会话 10 分钟内输入以下命令确认，或输入 /codex-workflow cancel 取消。', command].join('\n') };
+  }
+
+  async function handler(invocation) {
+    const { agent, rawInput } = invocation;
+    const signal = AbortSignal.any([controller.signal, invocation.signal]);
+    const id = agent.session.id;
+    try {
+      const input = rawInput.trim();
+      if (input === 'cancel') {
+        plans.delete(id);
+        return { kind: 'success', text: '已取消待确认的修订。' };
+      }
+      const cfg = await resolve(agent, signal);
+      if (!input || /^#?[1-9]\d{0,9}$/.test(input)) {
+        const plan = await prepare(agent, cfg, input ? Number(input.replace('#', '')) : undefined, signal);
+        return { kind: 'success', text: plan.text };
+      }
+      const match = /^confirm\s+#?([1-9]\d{0,9})\s+([a-f0-9]{10})$/.exec(input);
+      check(match, usage);
+      const plan = plans.get(id);
+      check(plan && plan.expires > now() && plan.token === match[2] && plan.target.number === Number(match[1])
+        && plan.target.repository.toLowerCase() === cfg.repository.toLowerCase(),
+      '确认已失效或目标不匹配。请重新运行 /codex-workflow。');
+      plans.delete(id);
+      const { target, messages } = plan;
+      const result = await run({ target, session: messages, sessionId: id, signal,
+        read: () => read(cfg.repository, target.number, signal),
+        executeJob: (job, tool) => executeJob(job, tool, agent, cfg, signal) });
+      return { kind: 'success', text: ['已推送 #' + result.number + ' · ' + target.branch + ' · ' + result.sha.slice(0, 12),
+        result.url, '修改摘要　' + clean(result.report.summary), '自审　' + clean(result.report.selfReview),
+        '测试　' + clean(result.report.tests)].join('\n') };
+    } catch (error) {
+      return { kind: 'error', text: clean(error.message) };
+    }
+  }
+  return { close, prepare, definition: { definitionId: 'dsh-codex-workflow', name: 'codex-workflow',
+    description: '从当前会话确认已有 PR，由 Codex 读取审查意见、修订、测试并推送。',
+    input: { hint: '[PR 编号 | confirm 编号 确认码 | cancel]' }, recordInput: false, handler } };
+}
