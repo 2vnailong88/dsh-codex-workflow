@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex Workflow",
+    "description": "Read GitHub reviews, answer PR mentions and delegate to Codex CLI from dsh."
+  }
+}

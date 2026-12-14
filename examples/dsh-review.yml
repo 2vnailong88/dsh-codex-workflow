@@ -1,0 +1,73 @@
+name: dsh Codex review
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: dsh-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  DSH_WORKFLOW_REPO: ${{ github.repository }}
+  DSH_WORKFLOW_BASE: ${{ github.event.repository.default_branch }}
+  DSH_AUTHOR: ${{ vars.DSH_AUTHOR }}
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == vars.DSH_AUTHOR &&
+      startsWith(github.head_ref, 'codex/dsh-') &&
+      startsWith(github.event.pull_request.body, '<!-- dsh-codex:v1:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      requested: ${{ steps.prepare.outputs.review }}
+      result: ${{ steps.codex.outputs.final-message }}
+    steps:
+      # Only check out trusted code from the default branch. PR data stays text.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/dsh/review.mjs prepare
+      - id: codex
+        if: steps.prepare.outputs.review == 'true'
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          permission-profile: ':read-only'
+          safety-strategy: drop-sudo
+          prompt-file: .dsh-review.txt
+          output-schema-file: tools/dsh/review.schema.json
+
+  publish:
+    needs: review
+    if: needs.review.outputs.requested == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CODEX_REVIEW: ${{ needs.review.outputs.result }}
+        run: node tools/dsh/review.mjs post

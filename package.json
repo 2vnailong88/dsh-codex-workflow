@@ -1,0 +1,37 @@
+{
+  "name": "dsh-codex-workflow",
+  "description": "DeepSeek Harness plugin for Codex CLI, GitHub review inboxes and session-aware PR replies",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./desktop.mjs",
+  "exports": {
+    ".": "./desktop.mjs",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "*.mjs",
+    "*.json",
+    "cordis.patch.yml",
+    "SKILL.md",
+    "!*.test.mjs",
+    "locale/*.json",
+    "examples/*.yml"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/2vnailong88/dsh-codex-workflow.git"
+  }
+}

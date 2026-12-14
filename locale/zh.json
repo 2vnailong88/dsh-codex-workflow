@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 工作流",
+    "description": "在 dsh 中读取 GitHub 审查、处理 PR 提及并委派 Codex CLI 任务。"
+  }
+}

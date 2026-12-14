@@ -1,0 +1,11 @@
+{
+  "repository": "",
+  "base": "main",
+  "pilot": [],
+  "maxRevisions": 3,
+  "pollSeconds": 20,
+  "reviewTimeoutSeconds": 1800,
+  "agentTimeoutSeconds": 1800,
+  "readRetries": 3,
+  "maxDiffBytes": 100000
+}
