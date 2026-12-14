@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check } from './runtime.mjs';
 import { storage, prNumber } from './inbox.mjs';
-import { inspect, revise } from './revision.mjs';
+import { revise } from './revision.mjs';
 import { cycle, cycleDir, cycleState, statusText } from './cycle.mjs';
 import { projectDocument } from './guidance.mjs';
 
@@ -52,7 +52,7 @@ function bindings(cfg, session) {
 
 const usage = '请指定 PR 编号，例如 /codex-workflow 123。';
 const clean = value => String(value).replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 1200);
-export function commands({ resolve, executeJob, read = inspect, run = revise, readCycle,
+export function commands({ resolve, executeJob, read, run = revise,
   branchPR = async () => [], now = Date.now }) {
   const plans = new Map();
   const active = new Map();
@@ -114,16 +114,24 @@ export function commands({ resolve, executeJob, read = inspect, run = revise, re
       }
       const cfg = await resolve(agent, signal);
       const launch = /^(?:start(?:\s+#?([1-9]\d{0,9}))?)?$/.exec(input);
-      if (launch && readCycle) {
+      if (launch) {
         check(!active.has(id), '当前会话已有修订任务。');
         const session = await conversation(agent.session);
         const choices = launch[1] ? [Number(launch[1])] : await choicesFor(agent, cfg, session, signal);
         if (choices.length !== 1) return { kind: 'success', text:
           '没有唯一的 PR。' + choices.slice(0, 10).map(n => '#' + n).join('、') + ' 请用 /codex-workflow start <编号>。' };
-        const number = choices[0];
+        const number = prNumber(choices[0]);
         const stop = new AbortController();
         const running = AbortSignal.any([signal, stop.signal]);
-        const poll = () => readCycle(agent, cfg, number, running);
+        const poll = async () => {
+          const current = await resolve(agent, running);
+          check(current.root === cfg.root && current.repository.toLowerCase() === cfg.repository.toLowerCase(),
+            '工作区或仓库已变化，请重新启动。');
+          const data = await read(cfg.repository, number, running);
+          check(data.repository?.toLowerCase() === cfg.repository.toLowerCase() && data.number === number
+            && data.receipt && Array.isArray(data.notes), 'Incomplete review snapshot');
+          return data;
+        };
         const initial = await poll();
         check(!active.has(id), '当前会话已有修订任务。');
         plans.delete(id);

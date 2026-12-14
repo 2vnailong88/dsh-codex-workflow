@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -178,11 +177,18 @@ function workflows(ctx) {
 }
 
 export function apply(ctx, form = {}) {
+  registerDesktop(ctx, form, snapshot);
+}
+
+export function registerDesktop(ctx, form, readSnapshot) {
   const settings = () => options(form);
   let inbox, inboxKey;
   const jobs = workflows(ctx);
   const revisions = commands({
     resolve: (agent, signal) => workspace(ctx, { agent, signal }, settings()),
+    // In PTC sessions only run_code is callable through the model's registry.
+    // Native commands and codex_reviews share the same read-only GitHub adapter.
+    read: readSnapshot,
     executeJob: executeRevision,
     async branchPR(cfg, signal) {
       const opts = { cwd: cfg.root, signal, timeout: 20000, windowsHide: true };
@@ -193,17 +199,6 @@ export function apply(ctx, form = {}) {
       const { stdout } = await execute('gh', ['api', '--hostname', 'github.com', query], opts);
       return JSON.parse(stdout).filter(p => p.head.ref === branch &&
         p.head.repo?.full_name?.toLowerCase() === cfg.repository.toLowerCase()).map(p => p.number);
-    },
-    async readCycle(agent, cfg, pr, signal) {
-      const batch = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call', id: randomUUID(),
-        name: 'codex_reviews', arguments: JSON.stringify({ mode: 'snapshot', pr }) }] });
-      const result = batch.results[0]?.result;
-      const content = result?.content?.find(c => c.type === 'text')?.text;
-      check(content && !result.isError, content?.slice(0, 350) || 'dsh 无法读取审查，请检查工具权限。');
-      const data = JSON.parse(content);
-      check(data.repository?.toLowerCase() === cfg.repository.toLowerCase() && data.number === pr
-        && data.receipt && Array.isArray(data.notes), 'Incomplete dsh review result');
-      return data;
     },
   });
   ctx.inject?.(['commands'], scope => { scope.commands.register(revisions.definition); });
@@ -235,7 +230,7 @@ export function apply(ctx, form = {}) {
     { mode: { type: 'string', enum: ['refresh', 'cached', 'watch', 'unwatch', 'snapshot'] },
       pr: { type: 'integer', minimum: 1 }, page: { type: 'integer', minimum: 1 } },
     [], (args, agent, config, signal) => {
-      if (args.mode === 'snapshot') return snapshot(config.repository, prNumber(args.pr), signal);
+      if (args.mode === 'snapshot') return readSnapshot(config.repository, prNumber(args.pr), signal);
       const key = JSON.stringify([config.repository, config.prs]);
       if (key !== inboxKey) {
         inbox?.stop();

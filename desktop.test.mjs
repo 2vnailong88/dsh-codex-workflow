@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { cached, collect, refresh, syncOne } from './inbox.mjs';
 import { capabilities, openBridge, permissions, sharedSkill } from './bridge.mjs';
-import { apply, inboxControl } from './desktop.mjs';
+import { apply, inboxControl, registerDesktop } from './desktop.mjs';
 import { feedback } from './github.mjs';
-import { config } from './runtime.mjs';
+import { config, run } from './runtime.mjs';
 import { bridgeOptions } from './subagent.mjs';
 
 function scratch(t) {
@@ -90,6 +90,55 @@ test('Desktop registers scoped tools, blocks other workspaces and releases resou
   await assert.rejects(registered.get('codex_reviews').execute({}, { agent: {} }), /local session/);
   for (const dispose of cleanup) dispose();
   assert.equal(registered.size, 0);
+});
+
+test('PTC slash preview, start and rechecks use the shared snapshot without dispatching model tools', async t => {
+  const root = scratch(t);
+  const cwd = join(root, 'checkout');
+  mkdirSync(cwd);
+  const repository = 'example/repo';
+  run('git', ['init', '-q'], { cwd });
+  run('git', ['remote', 'add', 'origin', 'https://github.com/' + repository + '.git'], { cwd });
+  const previous = process.env.DSH_RUNS_DIR;
+  process.env.DSH_RUNS_DIR = root;
+  const cleanup = [], registry = new Map();
+  t.after(() => {
+    for (const dispose of cleanup.reverse()) dispose();
+    if (previous === undefined) delete process.env.DSH_RUNS_DIR;
+    else process.env.DSH_RUNS_DIR = previous;
+  });
+  let slash, dispatched = 0, reads = 0, changeRepo = false;
+  const ctx = {
+    effect: fn => cleanup.push(fn()),
+    inject: (_, fn) => fn({ commands: { register: cmd => { slash = cmd; } } }),
+    workingDirectory: { ensure: async () => cwd },
+    tools: {
+      register(tool) { registry.set(tool.name, tool); return () => registry.delete(tool.name); },
+      execute() { dispatched++; throw Error('unknown tool "codex_reviews"; tools you can call directly: run_code'); },
+    },
+  };
+  registerDesktop(ctx, {}, async (repo, number, signal) => {
+    assert.equal(repo, repository);
+    assert.equal(number, 42);
+    signal.throwIfAborted();
+    reads++;
+    if (changeRepo) run('git', ['remote', 'set-url', 'origin', 'https://github.com/example/other.git'], { cwd });
+    return { repository, number, head, author: 'alice', branch: 'feature', base: 'main',
+      notes: [], receipt: { verdict: 'clean' }, title: 'Example', url: 'https://example.org/42' };
+  });
+  const agent = { session: { id: 'test', readonlyView: () => ({ seq: 0, readEvents: () => [] }) } };
+  const signal = new AbortController().signal;
+  const submit = rawInput => slash.handler({ agent, signal, rawInput });
+  assert.equal((await submit('preview 42')).kind, 'success');
+  assert.match((await submit('start 42')).text, /人工审查/);
+  assert.equal(reads, 4);
+  const { json } = await registry.get('codex_reviews').execute({ mode: 'snapshot', pr: 42 }, { agent, signal });
+  assert.equal(JSON.parse(json).head, head);
+  assert.equal(reads, 5);
+  changeRepo = true;
+  assert.match((await submit('start 42')).text, /工作区或仓库已变化/);
+  assert.equal(reads, 6);
+  assert.equal(dispatched, 0);
 });
 
 test('skill sharing is opt-in and bounded to allowed paths', t => {

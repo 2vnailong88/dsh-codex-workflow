@@ -138,8 +138,8 @@ test('direct slash starts once from session context and reports a clean head wit
   t.after(() => { if (old === undefined) delete process.env.DSH_RUNS_DIR; else process.env.DSH_RUNS_DIR = old; });
   const current = pr(sha('a'), 'clean');
   const cmd = commands({ resolve: () => ({ ...options(), repository }), branchPR: async () => [2],
-    readCycle: async (_, cfg, number) => {
-    assert.equal(number, 2); return current;
+    read: async (repo, number) => {
+    assert.equal(repo, repository); assert.equal(number, 2); return current;
   }, executeJob: () => assert.fail('no new commit') });
   const invoke = (rawInput, text = 'PR #2') => cmd.definition.handler({ rawInput, signal: new AbortController().signal,
     agent: { session: { id: 'demo', readonlyView: () => ({ seq: 1, readEvents: () => [

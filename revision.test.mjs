@@ -68,9 +68,9 @@ test('slash command and model preparation share one session-specific, expiring s
   const submit = (rawInput, who = agent('current')) => cmd.definition.handler({
     rawInput, agent: who, signal: new AbortController().signal });
   assert.equal(cmd.definition.name, 'codex-workflow');
-  const empty = await submit('', agent('other', [user('skip'), user('PR 4 #5')]));
+  const empty = await submit('preview', agent('other', [user('skip'), user('PR 4 #5')]));
   assert.match(empty.text, /多个/);
-  const preview = await submit('');
+  const preview = await submit('preview');
   assert.match(preview.text, /#42/);
   const confirm = preview.text.split('/codex-workflow ').at(-1);
   assert.equal((await submit(confirm, agent('other'))).kind, 'error');
