@@ -3,6 +3,8 @@ import { check, config } from './runtime.mjs';
 const fields = {
   repository: ['string', config.repository, 'GitHub 仓库 / Repository (owner/repo)'],
   base: ['string', config.base, '新任务的目标分支 / Base branch'],
+  projectFile: ['string', '', '每轮完整读取的项目文档（可选，仓库内路径或仓库到路径的 JSON 映射） / Project file'],
+  maxRounds: ['number', 6, '已有 PR 自动修订上限（1–20） / Maximum revision rounds'],
   pullRequests: ['string', (config.pilot ?? []).join(', '), '监听 PR 编号 / PR numbers (comma separated, optional #)'],
   allowedAuthors: ['string', '', '提及白名单 / Allowed authors (login or login:id, comma separated)'],
   handle: ['string', 'codex', '触发名 / Mention handle without @'],
@@ -32,6 +34,7 @@ export function options(input) {
   check(/^[a-z0-9][\w./-]*$/i.test(base) && !base.includes('..'), 'Invalid base branch');
   check(login.test(handle), 'Invalid mention handle');
   check(Number.isInteger(intervalSeconds) && intervalSeconds >= 60 && intervalSeconds <= 3600, 'Invalid poll interval');
+  check(Number.isInteger(settings.maxRounds) && settings.maxRounds >= 1 && settings.maxRounds <= 20, 'Invalid revision limit');
   const prs = split(settings.pullRequests).map(value => {
     check(/^#?[1-9]\d{0,9}$/.test(value), 'Invalid PR number');
     return Number(value.replace('#', ''));

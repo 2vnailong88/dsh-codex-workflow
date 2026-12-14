@@ -136,7 +136,8 @@ test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, 
   const original = git('rev-parse', 'HEAD');
   const target = notes(page(original));
   let edits = 0, pushes = 0;
-  const job = { target, dir, session: [{ role: 'user', text: 'Preserve colors' }], read: async () => target,
+  const job = { target, dir, iteration: { document: { text: 'Always preserve colors' }, round: 1 },
+    session: [{ role: 'user', text: 'Preserve colors' }], read: async () => target,
     async executeJob(input, tool) {
       if (input.phase === 'push') {
         const result = await worker(input, dir, remote);
@@ -155,7 +156,15 @@ test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, 
         assert.deepEqual(JSON.parse((await request({})).result.content[0].text), target.notes);
       } finally { bridge.close(); }
       return worker(input, dir, remote, (task, cwd, prompt, context) => {
+        if (task === 'assess') {
+          assert.equal(context.spec.pr, 42);
+          assert.equal(context.spec.iteration.document.text, 'Always preserve colors');
+          assert.deepEqual(context.review.notes, target.notes);
+          return { goal: 'render', projectRules: 'preserve colors',
+            decisions: [{ id: 'R1', choice: 'accept', reason: 'wrong color' }] };
+        }
         if (task === 'edit') {
+          assert.equal(context.assessment.decisions[0].choice, 'accept');
           edits++;
           assert.match(prompt, /github_review_notes/);
           assert.deepEqual(context.spec.session, job.session);

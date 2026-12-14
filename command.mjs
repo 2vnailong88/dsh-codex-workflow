@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { check } from './runtime.mjs';
 import { storage, prNumber } from './inbox.mjs';
 import { inspect, revise } from './revision.mjs';
+import { cycle, cycleDir, cycleState, statusText } from './cycle.mjs';
+import { projectDocument } from './guidance.mjs';
 
 const secret = /(?:gh[pousr]_|github_pat_|sk-[\w-]{12}|Bearer\s+|-----BEGIN|(?:password|secret|api[_-]?key|token)\s*[:=])/i;
 
@@ -50,10 +52,20 @@ function bindings(cfg, session) {
 
 const usage = '请指定 PR 编号，例如 /codex-workflow 123。';
 const clean = value => String(value).replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 1200);
-export function commands({ resolve, executeJob, read = inspect, run = revise, now = Date.now }) {
+export function commands({ resolve, executeJob, read = inspect, run = revise, readCycle,
+  branchPR = async () => [], now = Date.now }) {
   const plans = new Map();
+  const active = new Map();
+  const latest = new Map();
   const controller = new AbortController();
-  function close() { controller.abort(); plans.clear(); }
+  function close() { controller.abort(); plans.clear(); latest.clear(); }
+
+  async function choicesFor(agent, cfg, messages, signal) {
+    const bound = bindings(cfg, agent.session);
+    if (bound.length) return bound;
+    const hints = candidates(messages, cfg.repository);
+    return hints.length ? hints : branchPR(cfg, signal);
+  }
 
   async function prepare(agent, cfg, number, signal) {
     const { session } = agent;
@@ -61,8 +73,7 @@ export function commands({ resolve, executeJob, read = inspect, run = revise, no
     const messages = await conversation(session);
     plans.delete(session.id);
     if (number === undefined) {
-      const bound = bindings(cfg, session);
-      const options = bound.length ? bound : candidates(messages, cfg.repository);
+      const options = await choicesFor(agent, cfg, messages, signal);
       if (options.length !== 1) return { status: 'choose', candidates: options,
         text: (options.length ? '找到多个候选 ' + options.slice(0, 10).map(n => '#' + n).join('、') + '。' : '') + usage };
       number = options[0];
@@ -91,13 +102,43 @@ export function commands({ resolve, executeJob, read = inspect, run = revise, no
     const id = agent.session.id;
     try {
       const input = rawInput.trim();
+      if (input === 'stop' || input === 'status') {
+        const job = active.get(id);
+        if (input === 'status') return { kind: 'success', text: statusText(latest.has(id) ? cycleState(latest.get(id)) : null) };
+        job?.controller.abort();
+        return { kind: 'success', text: job ? '已请求停止自动修订。' : '本会话没有运行中的任务。' };
+      }
       if (input === 'cancel') {
         plans.delete(id);
         return { kind: 'success', text: '已取消待确认的修订。' };
       }
       const cfg = await resolve(agent, signal);
-      if (!input || /^#?[1-9]\d{0,9}$/.test(input)) {
-        const plan = await prepare(agent, cfg, input ? Number(input.replace('#', '')) : undefined, signal);
+      const launch = /^(?:start(?:\s+#?([1-9]\d{0,9}))?)?$/.exec(input);
+      if (launch && readCycle) {
+        check(!active.has(id), '当前会话已有修订任务。');
+        const session = await conversation(agent.session);
+        const choices = launch[1] ? [Number(launch[1])] : await choicesFor(agent, cfg, session, signal);
+        if (choices.length !== 1) return { kind: 'success', text:
+          '没有唯一的 PR。' + choices.slice(0, 10).map(n => '#' + n).join('、') + ' 请用 /codex-workflow start <编号>。' };
+        const number = choices[0];
+        const stop = new AbortController();
+        const running = AbortSignal.any([signal, stop.signal]);
+        const poll = () => readCycle(agent, cfg, number, running);
+        const initial = await poll();
+        check(!active.has(id), '当前会话已有修订任务。');
+        plans.delete(id);
+        latest.set(id, cycleDir(initial));
+        active.set(id, { controller: stop });
+        try {
+          const result = await cycle({ initial, cfg, session, sessionId: id, signal: running,
+            read: poll, firstRequest: Boolean(input),
+            executeJob: (job, tool) => executeJob(job, tool, agent, cfg, running) });
+          return { kind: result.phase === 'clean' ? 'success' : 'error', text: statusText(result) };
+        } finally { active.delete(id); }
+      }
+      const preview = /^(?:preview(?:\s+#?([1-9]\d{0,9}))?|#?([1-9]\d{0,9}))?$/.exec(input);
+      if (preview) {
+        const plan = await prepare(agent, cfg, Number(preview[1] || preview[2]) || undefined, signal);
         return { kind: 'success', text: plan.text };
       }
       const match = /^confirm\s+#?([1-9]\d{0,9})\s+([a-f0-9]{10})$/.exec(input);
@@ -109,8 +150,11 @@ export function commands({ resolve, executeJob, read = inspect, run = revise, no
       plans.delete(id);
       const { target, messages } = plan;
       const result = await run({ target, session: messages, sessionId: id, signal,
+        iteration: { document: projectDocument(cfg), round: 1, previous: [] },
         read: () => read(cfg.repository, target.number, signal),
         executeJob: (job, tool) => executeJob(job, tool, agent, cfg, signal) });
+      if (result.phase === 'skipped') return { kind: 'success', text: '未推送。' +
+        result.report.decisions.map(d => clean(d.reason)).join('\n') };
       return { kind: 'success', text: ['已推送 #' + result.number + ' · ' + target.branch + ' · ' + result.sha.slice(0, 12),
         result.url, '修改摘要　' + clean(result.report.summary), '自审　' + clean(result.report.selfReview),
         '测试　' + clean(result.report.tests)].join('\n') };
@@ -119,6 +163,6 @@ export function commands({ resolve, executeJob, read = inspect, run = revise, no
     }
   }
   return { close, prepare, definition: { definitionId: 'dsh-codex-workflow', name: 'codex-workflow',
-    description: '从当前会话确认已有 PR，由 Codex 读取审查意见、修订、测试并推送。',
-    input: { hint: '[PR 编号 | confirm 编号 确认码 | cancel]' }, recordInput: false, handler } };
+    description: '自动修订并复审已有 PR。start 包含首次请求，preview 只预览。',
+    input: { hint: '[start [编号] | preview [编号] | status | stop | cancel]' }, recordInput: false, handler } };
 }

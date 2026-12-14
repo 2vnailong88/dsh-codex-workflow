@@ -1,33 +1,30 @@
 # dsh Codex Workflow
 
-**首轮提交后，审查 → 改进 → 再审查，全程自动。**
+**开好 PR，输入 `/codex-workflow start`。审查、修改、测试、推送、再审查，交给 dsh 和 Codex。**
 
-在 dsh 里说清需求，Codex 就能完成首轮提交并创建草稿 PR。审查发现问题，dsh 会把意见交给 Codex 修改、测试、推送，自动触发下一轮审查。你不用来回复制评论，也不用催复审。是否合并由你决定。
+插件会替你发出第一次 `@codex review`。当 Codex 明确报告最新提交没有发现问题时，dsh 会在原会话提醒你进行人工审查。你决定是否合并。
 
-[安装插件](#安装) · [修订已有 PR](#在当前会话修订已有-pr) · [启动新任务](#自动审查与改进) · [只读查看反馈](#已有-pr-的审查与提及)
+[安装插件](#安装) · [接管已有 PR](#在当前会话修订已有-pr) · [配置项目文档](#在设置中配置) · [从需求创建 PR](#自动审查与改进)
 
 ```mermaid
 flowchart TD
-    U("你在 dsh 里提出需求") --> D("dsh 协调器")
-    D -->|通过工作流插件委派| C("Codex CLI 实现或修改代码")
-    C -->|自审和测试通过后推送| P("创建或更新 GitHub 草稿 PR")
-    P -->|自动触发| R("Codex Review 在 PR 上发布审查结果")
-    R -->|插件取回当前提交的反馈| F{"dsh 决定下一步"}
-    F -->|需要修改| C
-    F -->|审查通过| A("由你决定是否合并")
-    F -->|超出范围或达到修订上限| S("停止并记录原因")
-    C -.-> M("MCP 工具桥")
-    M -.-> K("共享技能")
-    M -.-> T("已授权的 dsh 工具和插件")
-
+    A("在原会话输入 /codex-workflow start") --> B("dsh 识别 PR 和当前提交")
+    B --> C("按需请求 @codex review")
+    C --> D{"本次提交的审查结果"}
+    D -->|等待中| C
+    D -->|有意见| E("Codex CLI 读取项目文档、会话和审查意见")
+    E --> F{"逐条判断是否采纳"}
+    F -->|有可修复项| G("修改、自审、离线构建")
+    G -->|验证通过| H("推送到原 PR 分支")
+    H --> B
+    D -->|明确无发现| I("回到 dsh，开始人工审查")
+    F -->|全部不适用| J("停止并说明原因")
+    G -->|验证失败| J
+    D -->|超时或达到上限| J
     classDef default fill:#e4f3ff,stroke:#a2bfd5,color:#064f91
     classDef done fill:#e0f5e9,stroke:#83bea0,color:#155a36
-    classDef stop fill:#f3f4f6,stroke:#b9c2cb,color:#364554
-    class A done
-    class S stop
+    class I done
 ```
-
-新任务使用 GitHub Actions，默认最多修订 3 轮。已有 PR 可在原对话中输入 `/codex-workflow`，确认后执行一轮修订。两种模式都需要 Gradle Wrapper。只读查询和提及回复可以独立使用。
 
 ## 安装
 
@@ -49,23 +46,36 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 
 ## 在当前会话修订已有 PR
 
-在讨论这个 PR 的 dsh 会话里输入 `/codex-workflow`。插件优先使用会话绑定，否则从近期对话提取 PR 编号。没有唯一候选时，可以直接输入 `/codex-workflow 42`。也可以请 dsh 模型调用 `codex_workflow` 的 `prepare` 操作，按需传入 `pr`。
+首次使用前，请为目标仓库启用 [Codex GitHub 代码审查](https://developers.openai.com/codex/integrations/github/)，配置 Git 身份、HTTPS 推送权限、项目 JDK 并按[下方说明](#一次性配置)第 3 步预热离线 Gradle 缓存。现有 PR 使用 Codex Connector，不需要另设 Actions 或 headless 模型。请仅在可信的项目和隔离环境中运行。
 
-1. **核对目标。** 插件从 Git 的 `origin` 识别仓库，展示 PR、源分支、目标分支、提交 SHA 和待处理意见链接。已配置的 `repository` 必须与工作区一致。
-2. **在原会话确认。** 检查对话内容适合交给 Codex 后，输入预览给出的完整命令 `/codex-workflow confirm <编号> <确认码>`。确认码 10 分钟内有效，只能用一次。输入 `/codex-workflow cancel` 可取消待确认的请求。模型和 GitHub 评论都不能代替你确认。
-3. **在原会话查看结果。** Codex CLI 通过只读 MCP 工具 `github_review_notes` 重新获取该 PR 的 GitHub 审查意见，在独立克隆中修改、自审并运行测试。插件验证离线构建成功后，将一个直接后继提交推到原分支，返回修改摘要、自审、测试结果和提交链接。操作期间请保持 dsh 运行。
+| 在 dsh 输入 | 作用 |
+| --- | --- |
+| `/codex-workflow start` | 启动完整循环，缺少首轮审查时自动发出请求 |
+| `/codex-workflow start 42` | 对指定 PR 启动完整循环 |
+| `/codex-workflow` | 已手动请求首轮审查时使用。读取或等待该审查，后续每轮自动请求 |
+| `/codex-workflow status` | 查看本会话最近启动的任务进度 |
+| `/codex-workflow stop` | 请求停止当前任务。已经发出的评论或提交不会撤回 |
+| `/codex-workflow preview 42` 或 `/codex-workflow 42` | 只预览。若只想修订一轮，使用预览给出的限时确认码。用 `cancel` 取消待确认的预览 |
 
-只处理当前 `gh` 登录账号在同仓库创建的开放 PR，且源分支不能是默认分支、目标分支或 `codex/dsh-*` 受管分支。仅采纳当前提交上 Codex Connector 发布、尚未解决且未过时的行内审查意见。没有符合条件的意见时不改代码。提交或意见发生变化时需要重新预览。该命令不创建新 Issue 或 PR，不合并，不代为解决讨论串，也不会自行循环。后续复审取决于目标仓库的审查配置。
+**启动命令即授权**插件在对应 PR 发表评论请求审查、将相关上下文交给 Codex CLI 并推送通过验证的修改。保持 dsh 和原会话运行。等待期间无需逐轮确认。模型工具 `codex_workflow prepare` 只能预览。外部提及、监听和收件箱都不能启动这个循环。新任务的 `publish` 和提及的 `autoReply` 开关独立控制相应功能。
 
-**权限与环境**　确认命令仅授权这一次修订和推送，不启用新任务的 `publish` 或提及的 `autoReply`。需要登录 Codex CLI 和 GitHub CLI，配置 Git 提交身份、HTTPS 推送权限、项目 JDK，并按[一次性配置](#一次性配置)第 3 步预热 Gradle 缓存。无需配置 Actions 或另一个 headless 模型。仅在可信项目中使用。
+**目标识别**依次使用明确编号、会话绑定、对话中的编号和当前 Git 分支对应的开放 PR。出现歧义时请明确指定编号。插件核对工作区的 GitHub origin，仅处理当前 gh 账号在同仓库创建的开放 PR。默认分支、目标分支以及 `codex/dsh-*` 受管分支不能被接管。
 
-**会话范围**　预览时截取当前会话最近 250 个事件中最多 24 条可见用户与助手文本，每条最多 3,000 字符，共最多 16,000 字符。跳过继承事件、系统注入、附件、工具结果、隐藏推理和部分疑似密钥文本。过滤无法识别所有敏感内容。确认后通过标准输入交给 Codex，插件不会将会话原文写入 PR 或任务状态。公开回复仍遵循下方独立的发布规则。
+**每轮处理**由 dsh 原生工具 `codex_reviews` 取回当前提交的审查状态和未解决、未过期的 Codex 行内意见。Codex CLI 在只读阶段按编号判断接受、部分接受或拒绝，结合需求和 PR 范围给出依据。随后在独立克隆中修改、自审、测试和离线构建。只允许向原分支推送基于预期 SHA 的直接后继提交。推送前重新核对审查意见和项目文件。
+
+**完成条件**为当前 SHA 的 Codex Connector 结构化回执明确表示审查完成、无发现、无未解决项，并且没有有效的行内意见。空列表、点赞或旧提交的回执都不算通过。插件不会自动合并、作出正式审批或替人解决讨论串。默认每 20 秒检查一次，每次等候最多 30 分钟，最多修订 6 轮。超时、结果格式无法识别、全部拒绝、外部推送、验证失败或达到上限都会停止并说明原因。
+
+**重复启动**时，同一 PR 只有一个自动循环可以持有本地运行锁。插件按提交记录请求意图。GitHub 写入结果不确定时不会自动重复发送。异常退出后核对 GitHub 的实际进度并重新启动。请勿同时在多台机器上启动同一个 PR。
+
+**上下文**限定为本会话最近 250 个事件中的最多 24 条可见用户和助手消息，每条最多 3,000 字符、合计最多 16,000 字符。跳过继承消息、系统注入、附件、工具输出、隐藏推理和部分疑似密钥内容。过滤不保证识别所有敏感信息。上下文和项目文档通过标准输入交给 Codex，插件不会把原文贴在 PR 上。公开回复遵循独立的发布规则。
 
 ## 在设置中配置
 
 | 字段 | 示例 | 作用 |
 | --- | --- | --- |
 | repository | `example/demo` | 目标 GitHub 仓库。已有 PR 修订可从 origin 自动识别，其他工具需要填写 |
+| projectFile | `lessons-learned.txt` | 可选。每次修订前完整读取的项目文档，支持仓库内相对路径或绝对路径 |
+| maxRounds | 6 | 已有 PR 自动修订上限，允许 1 至 20 轮 |
 | base | `main` | 新任务的目标分支 |
 | pullRequests | `41, 42, 43` | 需要批量读取和监听的编号，支持 # 前缀和中文逗号，最多 30 个 |
 | allowedAuthors | `alice:12345, bob:67890` | 允许发起提及的 GitHub 用户。也可以只填登录名。建议同时绑定数字账号 ID |
@@ -75,6 +85,12 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 | intervalSeconds | 120 | 提及监听间隔，范围 60 至 3600 秒。大量 PR 请留意 API 额度 |
 
 白名单匹配 GitHub 返回的作者身份，不信任正文中的署名。可以用 `gh api users/LOGIN --jq .id` 查询数字 ID。触发名是文本标记，无需注册同名 GitHub 账户。请注意同名真实用户或其他集成也可能收到 GitHub 通知。
+
+### 项目文档和修订提示词
+
+多仓库可以填写 `{"example/demo":"lessons-learned.txt","example/site":"docs/design.md"}`。只读取匹配仓库的文件。支持 UTF-8 的 txt、md、mdx、rst 和 adoc 文件，大小上限 256 KiB。文件必须位于当前工作区。已配置但无法完整读取时停止，不会截断后继续。配置前请确保全文可交给 Codex。
+
+插件在每轮评估、修改和自审时通过 Codex CLI 的 `developer_instructions` 提供修订方法。可选的本机 `~/.dsh-codex-workflow/iteration-prompt.txt` 可替换默认方法，最多 24,000 字符。这里仅放通用提示词，不要放凭据或私密内容。命令行参数可能被本机其他进程看到。范围、输出格式、权限和验证约束始终生效。
 
 ## 自动审查与改进
 
@@ -139,7 +155,7 @@ Desktop 插件为运行中的任务建立带独立令牌的本机 MCP 连接。C
 
 | 工具 | 操作 |
 | --- | --- |
-| `codex_reviews` | `mode` 可选 refresh、cached、watch、unwatch。传 pr 和 page 获取详情。watch 每 5 分钟刷新一次，持续 2 小时，与提及监听相互独立 |
+| `codex_reviews` | `mode` 可选 refresh、cached、watch、unwatch、snapshot（针对指定 PR 的修订快照）。传 pr 和 page 获取详情。watch 每 5 分钟刷新一次，持续 2 小时，与提及监听相互独立 |
 | `codex_mentions` | `action` 可选 bind、unbind、preview、status。绑定、解绑、预览需要 pr。preview 只生成草稿，即使自动回复已开启 |
 | `codex_skill` | 不传 name 列出共享技能，指定 name 读取授权的 SKILL.md |
 | `codex_workflow` | 用 `prepare` [预览已有 PR](#在当前会话修订已有-pr)，或[管理新任务](#在-dsh-里启动任务) |

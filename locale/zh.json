@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex 工作流",
-    "description": "输入 /codex-workflow 修订当前会话中的 PR，也可读取审查、处理提及和委派新任务。"
+    "description": "输入 /codex-workflow start 自动请求审查、修订、复审，收到无发现回执后通知你人工审查。"
   }
 }

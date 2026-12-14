@@ -11,7 +11,7 @@ const exec = promisify(execFile);
 const version = settings => JSON.stringify({ ...settings, authors: [...settings.authors] });
 
 export function requestText(body, handle) {
-  if (!nonempty(body) || body.includes('<!-- dsh-answer:')) return null;
+  if (!nonempty(body) || body.includes('<!-- dsh-answer:') || body.includes('<!-- dsh-codex-review-request:')) return null;
   const plain = body.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
     .replace(/^(?:[ ]{4}|\t|[ ]*>).*$/gm, '')
     .replace(/^(?: {0,3})(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\s*\1.*$|(?![\s\S]))/gm, '')

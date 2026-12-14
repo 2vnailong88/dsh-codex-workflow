@@ -16,6 +16,7 @@ const query = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String
     pullRequest(number:$number) {
       number title state url baseRefName headRefName headRefOid
       author { login } headRepository { nameWithOwner }
+      commits(last:1) { nodes { commit { committedDate } } }
       reviewThreads(first:100,after:$endCursor) {
         pageInfo { hasNextPage endCursor }
         nodes { isResolved isOutdated path line comments(first:1) {
@@ -42,7 +43,8 @@ export function parsePages(repository, number, pages) {
       && branch !== pr.baseRefName && !branch.startsWith('codex/dsh-')
       && /^[0-9a-f]{40}$/.test(head), '不能接管默认分支、目标分支或受管任务分支。');
     const page = { repository: repo.nameWithOwner, number, title: pr.title, author: pr.author.login,
-      branch, base: pr.baseRefName, head, url: pr.url };
+      branch, base: pr.baseRefName, head, url: pr.url,
+      committed: pr.commits?.nodes[0]?.commit?.committedDate };
     check(!target || hash(target) === hash(page), 'PR changed during pagination');
     target = page;
     for (const thread of pr.reviewThreads.nodes) {
@@ -100,21 +102,23 @@ export async function worker(job, dir, remote, invoke) {
     return { sha: job.pending.sha };
   }
   check(phase === 'edit', 'Unknown revision phase');
-  return agent.work({ ...state, goal: 'Apply the confirmed open Codex review findings for this existing PR.',
-    spec: { title: target.title, session: job.session }, review: { id: target.number } }, '');
+  return agent.work({ ...state, goal: 'Review the findings and apply only supported in-scope changes for this PR.',
+    spec: { iteration: job.iteration, title: target.title, base: target.base, branch: target.branch,
+      repository: target.repository, pr: target.number, session: job.session },
+    review: { id: target.number, notes: job.notes } }, '');
 }
 
 export function revisionDir(target) {
   return join(storage(target.repository), 'existing-pr', String(prNumber(target.number)));
 }
 
-export async function revise({ target, session, sessionId, read, executeJob, signal, dir = revisionDir(target) }) {
+export async function revise({ target, session, sessionId, iteration, read, executeJob, signal, dir = revisionDir(target) }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return locked(dir, async () => {
     const file = join(dir, 'state.json');
     const prior = existsSync(file) && JSON.parse(readFileSync(file, 'utf8'));
     const { notes, ...meta } = target;
-    const source = hash([sessionId, session]);
+    const source = hash([sessionId, session, iteration?.document?.sha256]);
     check(notes.length > 0, '没有待处理的审查意见。');
     if (prior?.fingerprint === target.fingerprint && prior.phase === 'pushed') return prior;
     const fresh = async () => {
@@ -127,8 +131,9 @@ export async function revise({ target, session, sessionId, read, executeJob, sig
       pending = prior.pending;
     } else {
       const tool = reviewTool(target, read);
-      pending = await executeJob({ phase: 'edit', target: meta, session }, tool);
+      pending = await executeJob({ phase: 'edit', target: meta, session, iteration, notes }, tool);
       check(tool.fetched(), 'Codex 未读取 GitHub 审查意见，拒绝推送。');
+      if (pending.skipped) return { phase: 'skipped', report: pending.report };
       saveState(dir, { phase: 'prepared', fingerprint: target.fingerprint, source, pending });
     }
     await fresh();
