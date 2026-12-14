@@ -1,7 +1,7 @@
 {
   "name": "dsh-codex-workflow",
   "description": "DeepSeek Harness plugin for Codex CLI, GitHub review inboxes and session-aware PR replies",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "type": "module",
   "main": "./desktop.mjs",
   "exports": {

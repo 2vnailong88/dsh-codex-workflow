@@ -275,7 +275,10 @@ test('one local writer per key, terminal run is immutable and needs no GitHub ca
 
 test('check successful Gradle execution and bound transient read retries', async () => {
   assert.equal(buildSucceeded(JSON.stringify(buildEvent)), true);
-  for (const change of [{ exit_code: 1 }, { command: 'echo BUILD SUCCESSFUL' }, { aggregated_output: '' }]) {
+  const windows = String.raw`"C:\\Program Files\\PowerShell\\pwsh.exe" -Command ".\\gradlew.bat build --no-daemon --offline"`;
+  assert.equal(buildSucceeded(JSON.stringify({ ...buildEvent, item: { ...buildEvent.item, command: windows } })), true);
+  for (const change of [{ command: 'echo "sh gradlew build --no-daemon --offline"' },
+    { command: windows + ' ; echo success' }, { exit_code: 1 }, { command: 'echo BUILD SUCCESSFUL' }, { aggregated_output: '' }]) {
     assert.equal(buildSucceeded(JSON.stringify({ ...buildEvent, item: { ...buildEvent.item, ...change } })), false);
   }
   const sleeps = [];

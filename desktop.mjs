@@ -50,22 +50,22 @@ function childEnv(config) {
   return { ...process.env, DSH_WORKFLOW_REPO: config.repository, DSH_WORKFLOW_BASE: config.base };
 }
 
-async function executeRevision(job, tool, agent, config, signal) {
-  const bridge = tool && await openBridge(tool);
-  try {
-    const task = child('revision.mjs', [], {
-      env: { ...childEnv(config), ...bridge?.env }, signal,
-    });
-    task.child.stdin.on('error', () => {}); // an early exit is reported by execFile
-    task.child.stdin.end(JSON.stringify(job));
-    const { stdout } = await task.catch(error => {
-      if (error.stdout && error.code === 1) return error;
-      throw error;
-    });
-    const result = JSON.parse(stdout);
-    if (result.error) throw new Error(result.error);
-    return result;
-  } finally { bridge?.close(); }
+async function executeRevision(job, config, signal) {
+  const env = childEnv(config);
+  delete env.DSHCW_MCP_PORT;
+  delete env.DSHCW_MCP_TOKEN;
+  const task = child('revision.mjs', [], {
+    env, signal,
+  });
+  task.child.stdin.on('error', () => {}); // an early exit is reported by execFile
+  task.child.stdin.end(JSON.stringify(job));
+  const { stdout } = await task.catch(error => {
+    if (error.stdout && error.code === 1) return error;
+    throw error;
+  });
+  const result = JSON.parse(stdout);
+  if (result.error) throw new Error(result.error);
+  return result;
 }
 
 async function pull(numbers, config) {

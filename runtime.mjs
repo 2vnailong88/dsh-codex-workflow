@@ -18,6 +18,8 @@ for (const [key, value] of Object.entries(config)) {
   check(Number.isSafeInteger(value) && value >= (key === 'maxRevisions' ? 0 : 1), 'Invalid ' + key);
 }
 
+export const secret = /(?:gh[pousr]_|github_pat_|sk-[\w-]{12}|Bearer\s+|-----BEGIN|(?:password|secret|api[_-]?key|token)\s*[:=])/i;
+
 export function nonempty(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }

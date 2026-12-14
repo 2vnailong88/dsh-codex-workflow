@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { candidates, commands, conversation } from './command.mjs';
-import { openBridge } from './bridge.mjs';
+import { codex } from './subagent.mjs';
 import { parsePages, revise, worker } from './revision.mjs';
 import { run } from './runtime.mjs';
 
@@ -96,15 +96,34 @@ function scratch(t) {
   return dir;
 }
 
-test('missing MCP fetch, resolved review, changed head and cancellation all prevent publication', async t => {
-  for (const reason of ['skipped', 'resolved', 'moved', 'aborted']) {
+test('missing or stale review input cannot start a revision', async t => {
+  const dir = scratch(t);
+  await assert.rejects(worker({ phase: 'edit', target, iteration: {}, notes: [] }, dir), /Missing review/);
+  const changed = page();
+  pr(changed).reviewThreads.nodes[0].comments.nodes[0].body = 'Different request';
+  await assert.rejects(revise({ dir, target, read: async () => notes(changed),
+    executeJob: () => assert.fail('stale snapshot') }), /变化/);
+});
+
+test('Codex block reason reaches the operator without exposing credentials', t => {
+  const dir = mkdtempSync(join(scratch(t), 'checkout-'));
+  function blocked(summary) {
+    codex('edit', dir, 'Edit', { review: { notes: target.notes } }, (_, args) => {
+      writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify({ blocked: true, summary }));
+    });
+  }
+  assert.throws(() => blocked('Approval\nunavailable'), /Implementation blocked. Approval unavailable/);
+  assert.throws(() => blocked('token=private'), error => !error.message.includes('private'));
+});
+
+test('resolved review, changed head and cancellation all prevent publication', async t => {
+  for (const reason of ['resolved', 'moved', 'aborted']) {
     let current = target;
     const ctrl = new AbortController();
     let pushes = 0;
     await assert.rejects(revise({ dir: scratch(t), target, signal: ctrl.signal, read: async () => current,
-      executeJob: async (job, tool) => {
+      executeJob: async job => {
         if (job.phase === 'push') { pushes++; return { sha: 'bad' }; }
-        if (reason !== 'skipped') await tool.call('github_review_notes');
         if (reason === 'resolved') {
           const p = page();
           pr(p).reviewThreads.nodes[0].isResolved = true;
@@ -118,7 +137,7 @@ test('missing MCP fetch, resolved review, changed head and cancellation all prev
   }
 });
 
-test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, interrupted push and replay', async t => {
+test('existing PR round trip with real Git, stdin review, simulated CLI and GitHub, interrupted push and replay', async t => {
   const root = scratch(t), dir = scratch(t), remote = join(root, 'remote.git');
   for (const [key, value] of Object.entries({ GIT_AUTHOR_NAME: 'Test', GIT_COMMITTER_NAME: 'Test',
     GIT_AUTHOR_EMAIL: 'test@example.org', GIT_COMMITTER_EMAIL: 'test@example.org', GIT_CONFIG_GLOBAL: join(root, 'empty') })) {
@@ -126,36 +145,60 @@ test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, 
     process.env[key] = value;
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
   }
+  // A parent connection for managed jobs must never enter this workflow.
+  const oldPort = process.env.DSHCW_MCP_PORT;
+  process.env.DSHCW_MCP_PORT = 'invalid';
+  t.after(() => {
+    if (oldPort === undefined) delete process.env.DSHCW_MCP_PORT;
+    else process.env.DSHCW_MCP_PORT = oldPort;
+  });
   const git = (...args) => run('git', args, { cwd: root }).trim();
   git('init', '-b', 'main');
   writeFileSync(join(root, 'file.txt'), 'blue\n');
   git('add', '.');
   git('commit', '-m', 'Initial');
   git('switch', '-c', 'feature/render');
+  writeFileSync(join(root, 'file.txt'), 'green\n');
+  writeFileSync(join(root, 'unrelated.txt'), 'unrelated change\n');
+  git('add', '.');
+  git('commit', '-m', 'Render');
   git('clone', '--bare', '.', remote);
   const original = git('rev-parse', 'HEAD');
   const target = notes(page(original));
   let edits = 0, pushes = 0;
   const job = { target, dir, iteration: { document: { text: 'Always preserve colors' }, round: 1 },
     session: [{ role: 'user', text: 'Preserve colors' }], read: async () => target,
-    async executeJob(input, tool) {
+    async executeJob(input) {
+      assert.equal(arguments.length, 1);
       if (input.phase === 'push') {
         const result = await worker(input, dir, remote);
         if (++pushes === 1) throw Error('lost push response');
         return result;
       }
-      const bridge = await openBridge(tool);
-      const { DSHCW_MCP_PORT: port, DSHCW_MCP_TOKEN: token } = bridge.env;
-      try {
-        const request = async args => (await fetch('http://127.0.0.1:' + port + '/mcp', {
-          method: 'POST', headers: { Authorization: 'Bearer ' + token },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-            params: { name: 'github_review_notes', arguments: args } }) })).json();
-        assert.ok((await request({ pr: 999 })).error);
-        assert.equal(tool.fetched(), false);
-        assert.deepEqual(JSON.parse((await request({})).result.content[0].text), target.notes);
-      } finally { bridge.close(); }
-      return worker(input, dir, remote, (task, cwd, prompt, context) => {
+      assert.deepEqual(input.notes, target.notes);
+      return worker(input, dir, remote, (task, cwd, prompt, context) => codex(task, cwd, prompt, context,
+        (cmd, args, options) => {
+          assert.equal(cmd, 'codex');
+          assert.equal(args.includes('windows.sandbox="elevated"'), process.platform === 'win32');
+          assert.equal(args[args.indexOf('--sandbox') + 1], task === 'assess' ? 'read-only' : 'workspace-write');
+          assert.equal(args[args.indexOf('--ask-for-approval') + 1], 'never');
+          assert.ok(!args.some(a => a.includes('mcp_servers')));
+          assert.equal(options.env.DSHCW_MCP_TOKEN, undefined);
+          assert.doesNotMatch(options.input, /github_review_notes/);
+          assert.match(options.input, /review\.notes/);
+          const data = JSON.parse(options.input.split('\n').at(-1));
+          assert.deepEqual(data.review.notes, target.notes);
+          assert.equal(data.head, original);
+          assert.match(data.diff, /\+green/);
+          assert.doesNotMatch(data.diff, /unrelated/);
+          const result = simulate(task, cwd, data);
+          writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result));
+          return JSON.stringify({ type: 'item.completed', item: { type: 'command_execution',
+            command: 'sh gradlew build --no-daemon --offline', status: 'completed',
+            exit_code: 0, aggregated_output: 'BUILD SUCCESSFUL' } });
+        }));
+
+      function simulate(task, cwd, context) {
         if (task === 'assess') {
           assert.equal(context.spec.pr, 42);
           assert.equal(context.spec.iteration.document.text, 'Always preserve colors');
@@ -166,7 +209,6 @@ test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, 
         if (task === 'edit') {
           assert.equal(context.assessment.decisions[0].choice, 'accept');
           edits++;
-          assert.match(prompt, /github_review_notes/);
           assert.deepEqual(context.spec.session, job.session);
           writeFileSync(join(cwd, 'file.txt'), 'red\n');
           return { summary: 'Corrected color', blocked: false };
@@ -174,7 +216,7 @@ test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, 
         assert.equal(task, 'verify');
         assert.match(context.patch, /\+red/);
         return { tests: 'test ok', selfReview: 'checked', passed: true };
-      });
+      }
     } };
   await assert.rejects(revise(job), /lost push response/);
   const result = await revise(job);
@@ -182,7 +224,7 @@ test('existing PR round trip with real Git and MCP, simulated Codex and GitHub, 
   assert.equal(edits, 1);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'feature/render'), result.sha);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'feature/render^'), original);
-  assert.equal(git('--git-dir', remote, 'rev-parse', 'main'), original);
-  assert.equal(readFileSync(join(root, 'file.txt'), 'utf8'), 'blue\n');
+  assert.equal(git('--git-dir', remote, 'rev-parse', 'main'), git('rev-parse', 'main'));
+  assert.equal(readFileSync(join(root, 'file.txt'), 'utf8'), 'green\n');
   assert.ok(!readFileSync(join(dir, 'state.json'), 'utf8').includes('Preserve colors'));
 });

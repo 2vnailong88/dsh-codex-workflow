@@ -76,23 +76,8 @@ export async function unchanged(target, read) {
   return fresh;
 }
 
-export function reviewTool(target, read) {
-  let fetched = false;
-  return {
-    list: [{ name: 'github_review_notes', description: 'Fetch current unresolved Codex review notes for the confirmed PR.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false } }],
-    async call(name, args = {}) {
-      check(name === 'github_review_notes' && Object.keys(args).length === 0, 'Unknown review request');
-      const { notes } = await unchanged(target, read);
-      fetched = true;
-      return { content: [{ type: 'text', text: JSON.stringify(notes) }] };
-    },
-    fetched: () => fetched,
-  };
-}
-
-// The UI process owns confirmation and the live MCP endpoint. This child only
-// prepares a tested commit or publishes its exact SHA. No transcript in argv.
+// dsh owns the live GitHub reads. This child receives the verified review via
+// stdin and only prepares a tested commit or publishes its exact SHA.
 export async function worker(job, dir, remote, invoke) {
   const { target, phase } = job;
   const agent = subagent(dir, invoke, remote, target.branch);
@@ -102,6 +87,7 @@ export async function worker(job, dir, remote, invoke) {
     return { sha: job.pending.sha };
   }
   check(phase === 'edit', 'Unknown revision phase');
+  check(Array.isArray(job.notes) && job.notes.length > 0 && job.iteration, 'Missing review context');
   return agent.work({ ...state, goal: 'Review the findings and apply only supported in-scope changes for this PR.',
     spec: { iteration: job.iteration, title: target.title, base: target.base, branch: target.branch,
       repository: target.repository, pr: target.number, session: job.session },
@@ -125,14 +111,13 @@ export async function revise({ target, session, sessionId, iteration, read, exec
       signal?.throwIfAborted();
       return unchanged(target, read);
     };
-    await fresh();
+    const snapshot = await fresh();
+    signal?.throwIfAborted();
     let pending;
     if (prior?.fingerprint === target.fingerprint && prior.phase === 'prepared' && prior.source === source) {
       pending = prior.pending;
     } else {
-      const tool = reviewTool(target, read);
-      pending = await executeJob({ phase: 'edit', target: meta, session, iteration, notes }, tool);
-      check(tool.fetched(), 'Codex 未读取 GitHub 审查意见，拒绝推送。');
+      pending = await executeJob({ phase: 'edit', target: meta, session, iteration, notes: snapshot.notes });
       if (pending.skipped) return { phase: 'skipped', report: pending.report };
       saveState(dir, { phase: 'prepared', fingerprint: target.fingerprint, source, pending });
     }

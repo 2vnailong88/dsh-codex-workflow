@@ -1,13 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { check } from './runtime.mjs';
+import { check, secret } from './runtime.mjs';
 import { storage, prNumber } from './inbox.mjs';
 import { revise } from './revision.mjs';
 import { cycle, cycleDir, cycleState, statusText } from './cycle.mjs';
 import { projectDocument } from './guidance.mjs';
-
-const secret = /(?:gh[pousr]_|github_pat_|sk-[\w-]{12}|Bearer\s+|-----BEGIN|(?:password|secret|api[_-]?key|token)\s*[:=])/i;
 
 // Only the current session's visible conversation. Exclude injected context,
 // tool results, attachments, reasoning and messages inherited from other agents.
@@ -140,7 +138,7 @@ export function commands({ resolve, executeJob, read, run = revise,
         try {
           const result = await cycle({ initial, cfg, session, sessionId: id, signal: running,
             read: poll, firstRequest: Boolean(input),
-            executeJob: (job, tool) => executeJob(job, tool, agent, cfg, running) });
+            executeJob: job => executeJob(job, cfg, running) });
           return { kind: result.phase === 'clean' ? 'success' : 'error', text: statusText(result) };
         } finally { active.delete(id); }
       }
@@ -160,7 +158,7 @@ export function commands({ resolve, executeJob, read, run = revise,
       const result = await run({ target, session: messages, sessionId: id, signal,
         iteration: { document: projectDocument(cfg), round: 1, previous: [] },
         read: () => read(cfg.repository, target.number, signal),
-        executeJob: (job, tool) => executeJob(job, tool, agent, cfg, signal) });
+        executeJob: job => executeJob(job, cfg, signal) });
       if (result.phase === 'skipped') return { kind: 'success', text: '未推送。' +
         result.report.decisions.map(d => clean(d.reason)).join('\n') };
       return { kind: 'success', text: ['已推送 #' + result.number + ' · ' + target.branch + ' · ' + result.sha.slice(0, 12),

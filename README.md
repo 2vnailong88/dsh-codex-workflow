@@ -30,6 +30,8 @@ flowchart TD
 
 在 DeepSeek Harness（dsh）中安装前，请准备 Node.js 24、Git 和已登录的 GitHub CLI。生成回复或执行编码任务还需要已登录的 Codex CLI。Windows 会先在 PATH 中查找 `codex.exe`，再查询当前用户安装的 Codex 桌面应用，使用其随附的 CLI。无需把带版本号的 WindowsApps 路径写入系统设置。其他系统使用 PATH 中的 `codex`。建议先用 `gh api user --jq .login` 确认发言账号。
 
+Windows 上请先完成 [Codex 沙箱设置](https://developers.openai.com/codex/windows/)。编码工作进程忽略个人 CLI 配置，显式指定 `windows.sandbox="elevated"`，评估只读，修改和验证使用工作区写入模式。插件不会关闭沙箱或更改全局审批设置。
+
 在 dsh 的插件管理页选择从 Git 安装，粘贴下列地址。不同版本的入口名称可能略有不同。
 
 ```text
@@ -61,7 +63,7 @@ dsh plugin --profile desktop add git+https://github.com/2vnailong88/dsh-codex-wo
 
 **目标识别**依次使用明确编号、会话绑定、对话中的编号和当前 Git 分支对应的开放 PR。出现歧义时请明确指定编号。插件核对工作区的 GitHub origin，仅处理当前 gh 账号在同仓库创建的开放 PR。默认分支、目标分支以及 `codex/dsh-*` 受管分支不能被接管。
 
-**每轮处理**时，斜杠命令和 `codex_reviews` 共用插件的 GitHub 读取逻辑。即使 PTC 会话只向模型开放 `run_code`，命令仍能读取当前提交的审查状态和未解决、未过期的 Codex 行内意见，无需切换预设。Codex CLI 在只读阶段按编号判断接受、部分接受或拒绝，结合需求和 PR 范围给出依据。随后在独立克隆中修改、自审、测试和离线构建。只允许向原分支推送基于预期 SHA 的直接后继提交。推送前重新核对审查意见和项目文件。
+**每轮处理**时，斜杠命令和 `codex_reviews` 共用插件的 GitHub 读取逻辑。即使 PTC 会话只向模型开放 `run_code`，命令仍能读取当前提交的审查状态和未解决、未过期的 Codex 行内意见，无需切换预设。dsh 在修订前核对 PR、提交和意见，将同一份审查快照通过标准输入交给评估、修改和验证三个阶段。插件还会尽可能附上审查涉及文件相对目标分支的差异。Codex CLI 无需再次调用 MCP 工具获取意见。它在只读阶段按编号判断接受、部分接受或拒绝，结合需求和 PR 范围给出依据。随后在独立克隆中修改、自审、测试和离线构建。只允许向原分支推送基于预期 SHA 的直接后继提交。推送前重新核对审查意见和项目文件。
 
 **完成条件**为当前 SHA 的 Codex Connector 结构化回执明确表示审查完成、无发现、无未解决项，并且没有有效的行内意见。空列表、点赞或旧提交的回执都不算通过。插件不会自动合并、作出正式审批或替人解决讨论串。默认每 20 秒检查一次，每次等候最多 30 分钟，最多修订 6 轮。超时、结果格式无法识别、全部拒绝、外部推送、验证失败或达到上限都会停止并说明原因。
 
@@ -137,7 +139,7 @@ Codex 先起草 Issue 和验收条件。需求明确后，插件创建 Issue，�
 
 ### 可选的技能和工具共享
 
-Desktop 插件为运行中的任务建立带独立令牌的本机 MCP 连接。Codex 可以读取插件自带的技能说明。`bridge.json` 的 `skills` 可额外授权读取本机 dsh 或 `.agents` 技能目录里的 `SKILL.md`。`tools` 可列出固定参数的工具，例如 `{"name":"project_status","description":"Read workspace status","arguments":{}}`。
+从需求创建 PR 时，Desktop 插件为受管任务建立带独立令牌的本机 MCP 连接。Codex 可以读取插件自带的技能说明。`bridge.json` 的 `skills` 可额外授权读取本机 dsh 或 `.agents` 技能目录里的 `SKILL.md`。`tools` 可列出固定参数的工具，例如 `{"name":"project_status","description":"Read workspace status","arguments":{}}`。
 
 请仅授权查询类操作，避免开放写入、发消息、运行命令或读取凭证的工具。桥接只服务于本插件启动的 Codex CLI，不会自动共享全部插件、记忆或会话，也不修改 dsh 官方 Codex 子代理。
 

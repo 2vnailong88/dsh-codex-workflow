@@ -13,4 +13,4 @@ For a preview or one revision only, call codex_workflow with action prepare and 
 
 Use codex_workflow with action run only when the operator explicitly requests a new publishing run. Reuse one stable key for status, answer and resume. Delegate coding to Codex CLI. Never merge automatically.
 
-Inside the Codex worker only consult the scoped MCP tools for relevant shared instructions and cached reviews. Do not launch other workflows, publish replies or commit directly.
+For existing PR revisions dsh supplies the verified review.notes snapshot directly to the worker. Do not request a second review fetch. In managed new-issue runs the worker can consult scoped MCP tools for relevant shared instructions and cached reviews. Do not launch other workflows, publish replies or commit directly.
