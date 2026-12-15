@@ -108,7 +108,7 @@ export function commands({ resolve, executeJob, read, run = revise, jobs, guard,
           }),
       }));
       return { kind: 'success', text: label + ' · 已转入后台' + (jobId ? ' · ' + jobId : '') +
-        '\n可继续聊天。/codex-workflow status 查看进度，/codex-workflow stop 停止。' };
+        '\n可继续聊天。/codex-workflow status 直接查看结果（无需模型额度），/codex-workflow stop 停止。' };
     } catch (error) {
       stop.abort();
       active.delete(id);
@@ -181,7 +181,7 @@ export function commands({ resolve, executeJob, read, run = revise, jobs, guard,
         }
         const info = n && stateFor(n);
         return { kind: 'success', text: info ? statusText(info) + '\n可用 /codex-workflow resume ' + n + ' 重新核对。'
-          : saved?.text || '未找到进度，请指定 /codex-workflow status <PR 编号>。' };
+          : (saved?.number === n && saved?.text) || '未找到进度，请指定 /codex-workflow status <PR 编号>。' };
       }
       const launch = /^(?:(?:start|resume)(?:\s+#?([1-9]\d{0,9}))?)?$/.exec(input);
       const resume = input.startsWith('resume');

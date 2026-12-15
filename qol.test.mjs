@@ -7,7 +7,7 @@ import { guardBranch } from './guard.mjs';
 import { threadPlan, closeThreads } from './resolve.mjs';
 import { run } from './runtime.mjs';
 import { commands } from './command.mjs';
-import { subagent } from './subagent.mjs';
+import { codex, subagent } from './subagent.mjs';
 import { locked } from './dsh.mjs';
 
 function scratch(t) {
@@ -79,6 +79,7 @@ test('status and resume survive controller restart without a model turn', async 
   assert.equal((await hooks.done).status,'completed');
   cmd.close();cmd=make();
   assert.match((await invoke('status')).text,/人工审查/);
+  assert.match((await invoke('status 99')).text,/未找到进度/);
   assert.match((await invoke('resume')).text,/后台/);
   assert.equal((await hooks.done).status,'completed');
   cmd.close();
@@ -121,3 +122,41 @@ test('interrupted verification restores only matching patch into a fresh clone a
   writeFileSync(join(dir,saved.file),'tampered');
   await assert.rejects(agent.work({...state,resume:true},''),/校验失败/);
 });
+
+for (const repeated of [true, false]) {
+  test(repeated ? 'unchanged repair stops before another verification' : 'three local repairs then stop without a commit', async t => {
+    const dir = scratch(t), root = scratch(t);
+    const git = (...args) => run('git', args, { cwd: root }).trim();
+    git('init', '-b', 'main');
+    writeFileSync(join(root, 'sample.txt'), 'original\n');
+    git('add', '.');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base');
+    git('switch', '-c', 'feature');
+    const state = { head: git('rev-parse', 'HEAD'), pr: 12, spec: { base: 'main' }, checkpoint: 'abc',
+      review: { notes: [{ id: '1', path: 'sample.txt' }] } };
+    let attempts = 0;
+    const agent = subagent(dir, (task, cwd, prompt, data) => {
+      if (task === 'assess') return { goal: 'change', projectRules: 'none',
+        decisions: [{ id: '1', choice: 'accept', reason: 'yes' }] };
+      if (task === 'edit') {
+        if (attempts) assert.match(data.failure, /outside viewport/);
+        writeFileSync(join(cwd, 'sample.txt'), 'patch ' + (repeated ? 0 : attempts) + '\n');
+        return { summary: 'candidate' };
+      }
+      attempts++;
+      return codex(task, cwd, prompt, data, (_, args) => {
+        writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify({
+          passed: false, selfReview: 'token=private', tests: 'extra probe outside viewport' }));
+        return JSON.stringify({ type: 'item.completed', item: { type: 'command_execution',
+          command: 'sh gradlew build --no-daemon --offline', status: 'completed',
+          exit_code: 0, aggregated_output: 'BUILD SUCCESSFUL' } });
+      });
+    }, root, 'feature');
+    await assert.rejects(agent.work(state, ''), repeated ? /未产生新补丁/ : /已补修 3 次/);
+    assert.equal(attempts, repeated ? 1 : 4);
+    const saved = JSON.parse(readFileSync(join(dir, 'resume-abc.json'), 'utf8'));
+    assert.match(saved.reason, /outside viewport/);
+    assert.doesNotMatch(saved.reason, /private/);
+    assert.equal(git('rev-parse', 'HEAD'), state.head);
+  });
+}

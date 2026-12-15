@@ -200,7 +200,7 @@ test('existing PR round trip with real Git, stdin review, simulated CLI and GitH
           writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(result));
           return JSON.stringify({ type: 'item.completed', item: { type: 'command_execution',
             command: 'sh gradlew build --no-daemon --offline', status: 'completed',
-            exit_code: 0, aggregated_output: verifies === 2 ? '> Task :pixelChecks\nBUILD SUCCESSFUL' : 'BUILD SUCCESSFUL' } });
+            exit_code: 0, aggregated_output: verifies >= 2 ? '> Task :pixelChecks\nBUILD SUCCESSFUL' : 'BUILD SUCCESSFUL' } });
         }));
 
       function simulate(task, cwd, context) {
@@ -220,21 +220,32 @@ test('existing PR round trip with real Git, stdin review, simulated CLI and GitH
             writeFileSync(join(cwd, 'PixelTest.java'), 'class PixelTest { public static void main(String[] args) {} }\n');
           } else {
             assert.match(context.summary, /Corrected/);
-            writeFileSync(join(cwd, 'build.gradle'), "check.dependsOn 'pixelChecks'\n");
+            if (edits === 2) {
+              writeFileSync(join(cwd, 'build.gradle'), "check.dependsOn 'pixelChecks'\n");
+            } else {
+              assert.match(context.failure, /nested viewport/);
+              assert.match(context.failure, /pixel 150,150/);
+              writeFileSync(join(cwd, 'file.txt'), 'red ' + edits + '\n');
+            }
           }
           return { summary: 'Corrected color', blocked: false };
         }
         assert.equal(task, 'verify');
         assert.match(context.patch, /\+red/);
         verifies++;
+        if (verifies === 2 || verifies === 3) {
+          return { passed: false, selfReview: 'details '.repeat(60) + 'nested viewport',
+            tests: 'pixel 150,150 should be transparent', regressionTasks: [':pixelChecks'] };
+        }
+        if (verifies === 4) assert.match(context.failure, /pixel 150,150/);
         return { tests: 'test ok', selfReview: 'checked', passed: true, regressionTasks: [':pixelChecks'] };
       }
     } };
   await assert.rejects(revise(job), /lost push response/);
   const result = await revise(job);
   assert.equal((await revise(job)).sha, result.sha);
-  assert.equal(edits, 2);
-  assert.equal(verifies, 2);
+  assert.equal(edits, 4);
+  assert.equal(verifies, 4);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'feature/render'), result.sha);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'feature/render^'), original);
   assert.equal(git('--git-dir', remote, 'rev-parse', 'main'), git('rev-parse', 'main'));

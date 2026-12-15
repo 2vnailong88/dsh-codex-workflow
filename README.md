@@ -235,7 +235,7 @@ flowchart TD
     D -->|没有| F{"自审和测试报告完整且 passed 为真吗"}
     D -->|有| E{"通过 JavaExec 接入 check，声明的任务确实执行了吗"}
     E -->|是| F
-    E -->|漏跑或跳过| G{"还可进行一次本地补修吗"}
+    E -->|漏跑或跳过| G{"仍有补修次数且可安全继续吗"}
     F -->|明确未通过| G
     F -->|缺少有效报告| Z["停止，检查验证产物"]
     G -->|可以| H["补修并重新暂存，再做完整验证"]
@@ -249,7 +249,7 @@ flowchart TD
     class X,Y,Z warn
 ```
 
-离线构建使用 `gradlew.bat build --no-daemon --offline` 或 `sh gradlew build --no-daemon --offline`。检查实际执行的任务，尤其留意 `SKIPPED` 和 `NO-SOURCE`。本地补修不消耗远端修订轮数。
+离线构建使用 `gradlew.bat build --no-daemon --offline` 或 `sh gradlew build --no-daemon --offline`。检查实际执行的任务，尤其留意 `SKIPPED` 和 `NO-SOURCE`。已有 PR 每轮最多补修 3 次，受管任务最多 1 次。补修会带上自审和测试证据（每项最多 8,192 字符，疑似密钥内容会过滤）。补丁重复时提前停止，未通过验证不会推送。本地补修不消耗远端修订轮数。
 
 </details>
 
