@@ -1,3 +1,4 @@
+import { guardBranch } from './guard.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -58,7 +59,7 @@ async function executeRevision(job, config, signal) {
     env, signal,
   });
   task.child.stdin.on('error', () => {}); // an early exit is reported by execFile
-  task.child.stdin.end(JSON.stringify(job));
+  task.child.stdin.end(JSON.stringify({ ...job, workspace: config.root }));
   const { stdout } = await task.catch(error => {
     if (error.stdout && error.code === 1) return error;
     throw error;
@@ -185,6 +186,7 @@ export function registerDesktop(ctx, form, readSnapshot) {
   let inbox, inboxKey;
   const jobs = workflows(ctx);
   const revisions = commands({
+    guard: guardBranch,
     jobs: () => ctx.get?.('jobs'),
     resolve: (agent, signal) => workspace(ctx, { agent, signal }, settings()),
     // In PTC sessions only run_code is callable through the model's registry.

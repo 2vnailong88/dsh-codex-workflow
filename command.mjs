@@ -1,10 +1,11 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, secret } from './runtime.mjs';
 import { storage, prNumber } from './inbox.mjs';
-import { revise } from './revision.mjs';
-import { cycle, statusText } from './cycle.mjs';
+import { revise, recoverThreads } from './revision.mjs';
+import { saveState } from './dsh.mjs';
+import { cycle, cycleDir, cycleState, statusText } from './cycle.mjs';
 import { projectDocument } from './guidance.mjs';
 
 // Only the current session's visible conversation. Exclude injected context,
@@ -72,7 +73,7 @@ function dispatch(jobs, agent, label, producer) {
   }).catch(() => {}); // session may have closed, status remains available
 }
 
-export function commands({ resolve, executeJob, read, run = revise, jobs,
+export function commands({ resolve, executeJob, read, run = revise, jobs, guard,
   branchPR = async () => [], now = Date.now }) {
   const plans = new Map();
   const active = new Map();
@@ -157,9 +158,10 @@ export function commands({ resolve, executeJob, read, run = revise, jobs,
     const id = agent.session.id;
     try {
       const input = rawInput.trim();
-      if (input === 'stop' || input === 'status') {
+      const status = /^status(?:\s+#?([1-9]\d{0,9}))?$/.exec(input);
+      if (input === 'stop' || (status && !status[1] && (active.has(id) || latest.has(id)))) {
         const job = active.get(id);
-        if (input === 'status') return { kind: 'success', text: job?.text ?? latest.get(id) ?? statusText(null) };
+        if (status) return { kind: 'success', text: job?.text ?? latest.get(id) ?? statusText(null) };
         job?.controller.abort();
         return { kind: 'success', text: job ? '已请求停止自动修订。' : '本会话没有运行中的任务。' };
       }
@@ -168,11 +170,25 @@ export function commands({ resolve, executeJob, read, run = revise, jobs,
         return { kind: 'success', text: '已取消待确认的修订。' };
       }
       const cfg = await resolve(agent, signal);
-      const launch = /^(?:start(?:\s+#?([1-9]\d{0,9}))?)?$/.exec(input);
+      const cache = join(storage(cfg.repository), 'sessions', createHash('sha256').update(id).digest('hex'));
+      const saved = cycleState(cache);
+      const stateFor = number => cycleState(cycleDir({ repository: cfg.repository, number }));
+      if (status) {
+        let n = Number(status[1]) || saved?.number;
+        if (!n) {
+          const options = await choicesFor(agent, cfg, await conversation(agent.session), signal);
+          if (options.length === 1) n = options[0];
+        }
+        const info = n && stateFor(n);
+        return { kind: 'success', text: info ? statusText(info) + '\n可用 /codex-workflow resume ' + n + ' 重新核对。'
+          : saved?.text || '未找到进度，请指定 /codex-workflow status <PR 编号>。' };
+      }
+      const launch = /^(?:(?:start|resume)(?:\s+#?([1-9]\d{0,9}))?)?$/.exec(input);
+      const resume = input.startsWith('resume');
       if (launch) {
         check(!active.has(id), '当前会话已有修订任务。');
         const session = await conversation(agent.session);
-        const choices = launch[1] ? [Number(launch[1])] : await choicesFor(agent, cfg, session, signal);
+        const choices = launch[1] ? [Number(launch[1])] : resume && saved ? [saved.number] : await choicesFor(agent, cfg, session, signal);
         if (choices.length !== 1) return { kind: 'success', text:
           '没有唯一的 PR。' + choices.slice(0, 10).map(n => '#' + n).join('、') + ' 请用 /codex-workflow start <编号>。' };
         const number = prNumber(choices[0]);
@@ -188,9 +204,28 @@ export function commands({ resolve, executeJob, read, run = revise, jobs,
             return data;
           };
           const initial = await poll();
-          const result = await cycle({ initial, cfg, session, sessionId: id, signal: running,
+          const old = stateFor(number);
+          if (resume) check(old || saved?.number === number, '没有可恢复的记录，请使用 start。');
+          const previous = resume && saved?.number === number && saved.branch === initial.branch &&
+            (old?.head === initial.head || saved.head === initial.head);
+          if (resume && old?.branch) check(old.branch === initial.branch, 'PR 分支已变化，请重新使用 start。');
+          const context = previous && saved.messages?.length ? saved.messages : session;
+          const validate = async (target, edit) => {
+            if (!guard) return;
+            const live = await conversation(agent.session);
+            await guard(cfg, target, context, [], running, false);
+            await guard(cfg, target, live, bindings(cfg, agent.session), running, edit);
+          };
+          await validate(initial, false);
+          running.throwIfAborted();
+          mkdirSync(cache, { recursive: true, mode: 0o700 });
+          saveState(cache, { number, branch: initial.branch, head: initial.head, messages: context, text: '#' + number + ' 已启动' });
+          const recovered = guard && await recoverThreads(initial, running);
+          const result = await cycle({ initial, cfg, session: context, sessionId: id, signal: running,
+            beforeEdit: target => validate(target, true), resume, recovered,
             read: poll, firstRequest: Boolean(input), progress,
             executeJob: job => executeJob(job, cfg, running) });
+          saveState(cache, { number, branch: initial.branch, head: initial.head, messages: result.phase === 'clean' ? [] : context, text: statusText(result) });
           return { kind: result.phase === 'clean' ? 'success' : 'error', text: statusText(result) };
         });
       }
@@ -208,6 +243,10 @@ export function commands({ resolve, executeJob, read, run = revise, jobs,
       plans.delete(id);
       const { target, messages } = plan;
       return queue(agent, '#' + target.number, signal, async running => {
+        if (guard) {
+          await guard(cfg, target, messages, bindings(cfg, agent.session), running, false);
+          await guard(cfg, target, await conversation(agent.session), bindings(cfg, agent.session), running, true);
+        }
         const result = await run({ target, session: messages, sessionId: id, signal: running,
           iteration: { document: projectDocument(cfg), round: 1, previous: [] },
           read: () => read(cfg.repository, target.number, running),
@@ -224,5 +263,5 @@ export function commands({ resolve, executeJob, read, run = revise, jobs,
   }
   return { close, prepare, definition: { definitionId: 'dsh-codex-workflow', name: 'codex-workflow',
     description: '自动修订并复审已有 PR。start 包含首次请求，preview 只预览。',
-    input: { hint: '[start [编号] | preview [编号] | status | stop | cancel]' }, recordInput: true, handler } };
+    input: { hint: '[start [编号] | resume [编号] | preview [编号] | status [编号] | stop | cancel]' }, recordInput: true, handler } };
 }

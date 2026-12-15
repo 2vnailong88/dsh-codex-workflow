@@ -27,8 +27,26 @@ export async function locked(dir, action) {
     writeFileSync(file, String(process.pid), { flag: 'wx' });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
+    const pid = Number(readFileSync(file, 'utf8'));
+    check(Number.isSafeInteger(pid) && pid > 0, 'Invalid lock: ' + file);
+    try { process.kill(pid, 0); }
+    catch (err) {
+      if (err.code !== 'ESRCH') throw err;
+      const claim = file + '.recover';
+      writeFileSync(claim, String(process.pid), { flag: 'wx' });
+      try {
+        check(readFileSync(file, 'utf8') === String(pid), 'Lock owner changed');
+        unlinkSync(file);
+        writeFileSync(file, String(process.pid), { flag: 'wx' });
+      } finally { unlinkSync(claim); }
+      return withLock(file, action);
+    }
     throw new Error('Run already locked. Check the owning PID in ' + file);
   }
+  return withLock(file, action);
+}
+
+async function withLock(file, action) {
   const release = () => unlinkSync(file);
   process.once('exit', release);
   try {

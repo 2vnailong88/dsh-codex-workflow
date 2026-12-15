@@ -73,15 +73,25 @@ export function statusText(state) {
     ...state.skipped].filter(Boolean).join('\n');
 }
 
-export async function cycle({ initial, cfg, read, executeJob, signal, session, sessionId,
+export async function cycle({ initial, beforeEdit, resume, recovered, cfg, read, executeJob, signal, session, sessionId,
   post = request, fix = revise, progress, dir = cycleDir(initial), now = Date.now,
   delay = ms => sleep(ms, undefined, { signal }), firstRequest = true }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return locked(dir, async () => {
     const old = cycleState(dir);
+    const replay = old && recovered && recovered.sha === initial.head && recovered.head === old.head &&
+      initial.branch === old.branch && (recovered.report ?? recovered.pending?.report);
+    if (replay) {
+      old.rounds.push({ sha: initial.head, url: initial.url + '/commits/' + initial.head,
+        summary: replay.summary.slice(0, 600), tests: replay.tests.slice(0, 300) });
+      old.head = initial.head;
+      old.request = old.receipt = null;
+      saveState(dir, old);
+    }
     const state = old?.head === initial.head && old.branch === initial.branch ? old :
       { number: initial.number, head: initial.head, url: initial.url, branch: initial.branch,
         rounds: [], skipped: [], intent: null };
+    const lastFailure = resume && old?.head === initial.head ? old.reason : undefined;
     const record = (phase, reason = '') => {
       Object.assign(state, { phase, reason });
       saveState(dir, state);
@@ -99,7 +109,7 @@ export async function cycle({ initial, cfg, read, executeJob, signal, session, s
     };
     try {
       let deadline = now() + config.reviewTimeoutSeconds * 1000;
-      let shouldRequest = firstRequest;
+      let shouldRequest = firstRequest || Boolean(replay);
       for (;;) {
         const target = await current();
         const review = target.receipt;
@@ -122,16 +132,18 @@ export async function cycle({ initial, cfg, read, executeJob, signal, session, s
           continue;
         }
         if (state.rounds.length >= cfg.maxRounds) return record('stopped', '已达到修订上限，仍有审查意见。');
+        await beforeEdit?.(target);
         record('revising');
         const document = projectDocument(cfg);
-        const iteration = { document, round: state.rounds.length + 1, previous: state.rounds.slice(-3) };
-        const result = await fix({ target, session, sessionId, signal, iteration, executeJob,
+        const iteration = { document, previousFailure: resume ? lastFailure : undefined, round: state.rounds.length + 1, previous: state.rounds.slice(-3) };
+        const result = await fix({ target, resume, session, sessionId, signal, iteration, executeJob,
           read: async () => {
             const next = await current();
             check(next.receipt.verdict === 'findings', '审查状态发生变化。');
             check(projectDocument(cfg)?.sha256 === document?.sha256, '项目文档已变化，请重新启动。');
             return next;
           } });
+        resume = false;
         for (const d of result.report.decisions ?? []) {
           if (d.choice !== 'accept') state.skipped.push('第 ' + iteration.round + ' 轮 ' +
             (d.choice === 'reject' ? '未采纳' : '部分采纳') + ' ' + d.id + ' · ' + d.reason.slice(0, 400));
@@ -139,6 +151,7 @@ export async function cycle({ initial, cfg, read, executeJob, signal, session, s
         if (result.phase === 'skipped') return record('stopped', '没有可安全采纳的意见，未创建空提交。');
         check(result.phase === 'pushed' && /^[0-9a-f]{40}$/.test(result.sha)
           && result.sha !== state.head, 'Missing verified push');
+        if (result.resolved?.length) state.skipped.push('第 ' + iteration.round + ' 轮已解决 ' + result.resolved.length + ' 条讨论。');
         state.rounds.push({ sha: result.sha, url: result.url, summary: result.report.summary.slice(0, 600),
           tests: result.report.tests.slice(0, 300) });
         state.head = result.sha;

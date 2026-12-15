@@ -8,6 +8,8 @@ import { prNumber, storage } from './inbox.mjs';
 import { locked, saveState } from './dsh.mjs';
 import { subagent } from './subagent.mjs';
 
+import { threadPlan, closeThreads } from './resolve.mjs';
+
 const execute = promisify(execFile);
 const query = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String) {
   viewer { login }
@@ -19,7 +21,7 @@ const query = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String
       commits(last:1) { nodes { commit { committedDate } } }
       reviewThreads(first:100,after:$endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { isResolved isOutdated path line comments(first:1) {
+        nodes { id isResolved isOutdated path line comments(first:1) { totalCount
           nodes { id url body author { __typename login } pullRequestReview { state commit { oid } } }
         } }
       }
@@ -53,7 +55,7 @@ export function parsePages(repository, number, pages) {
           note?.author?.__typename !== 'Bot' ||
           !['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]'].includes(note.author.login)
           || !['COMMENTED', 'CHANGES_REQUESTED'].includes(review?.state) || review.commit?.oid !== head) continue;
-      notes.push({ id: note.id, url: note.url, path: thread.path, line: thread.line, text: note.body });
+      notes.push({ id: note.id, thread: thread.id ?? null, solo: thread.comments.totalCount === 1, url: note.url, path: thread.path, line: thread.line, text: note.body });
     }
   }
   check(target && pages.at(-1).data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage === false,
@@ -88,7 +90,7 @@ export async function worker(job, dir, remote, invoke) {
   }
   check(phase === 'edit', 'Unknown revision phase');
   check(Array.isArray(job.notes) && job.notes.length > 0 && job.iteration, 'Missing review context');
-  return agent.work({ ...state, goal: 'Review the findings and apply only supported in-scope changes for this PR.',
+  return agent.work({ ...state, workspace: job.workspace, checkpoint: job.checkpoint, resume: job.resume, goal: 'Review the findings and apply only supported in-scope changes for this PR.',
     spec: { iteration: job.iteration, title: target.title, base: target.base, branch: target.branch,
       repository: target.repository, pr: target.number, session: job.session },
     review: { id: target.number, notes: job.notes } }, '');
@@ -98,7 +100,7 @@ export function revisionDir(target) {
   return join(storage(target.repository), 'existing-pr', String(prNumber(target.number)));
 }
 
-export async function revise({ target, session, sessionId, iteration, read, executeJob, signal, dir = revisionDir(target) }) {
+export async function revise({ target, resume, session, sessionId, iteration, read, executeJob, signal, dir = revisionDir(target) }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return locked(dir, async () => {
     const file = join(dir, 'state.json');
@@ -117,18 +119,41 @@ export async function revise({ target, session, sessionId, iteration, read, exec
     if (prior?.fingerprint === target.fingerprint && prior.phase === 'prepared' && prior.source === source) {
       pending = prior.pending;
     } else {
-      pending = await executeJob({ phase: 'edit', target: meta, session, iteration, notes: snapshot.notes });
+      const checkpoint = hash([source, target.fingerprint]);
+      pending = await executeJob({ phase: 'edit', target: meta, session, iteration, notes: snapshot.notes, checkpoint, resume });
       if (pending.skipped) return { phase: 'skipped', report: pending.report };
-      saveState(dir, { phase: 'prepared', fingerprint: target.fingerprint, source, pending });
+      saveState(dir, { phase: 'prepared', fingerprint: target.fingerprint, source, pending,
+        sha: pending.sha, head: target.head, threads: threadPlan(notes, pending.report) });
     }
     await fresh();
     signal?.throwIfAborted();
     const { sha } = await executeJob({ phase: 'push', target: meta, pending });
     check(sha === pending.sha, 'Unexpected push result');
     const result = { phase: 'pushed', fingerprint: target.fingerprint, number: target.number,
-      head: target.head, sha, url: target.url + '/commits/' + sha, report: pending.report, count: notes.length };
+      head: target.head, sha, url: target.url + '/commits/' + sha, report: pending.report, count: notes.length,
+      threads: threadPlan(notes, pending.report) };
     saveState(dir, result);
+    await finishThreads(target, result, dir, signal);
     return result;
+  });
+}
+
+async function finishThreads(target, record, dir, signal) {
+  if (!record.threads?.length || record.resolved) return;
+  record.resolved = await closeThreads(target, record, signal);
+  saveState(dir, record);
+}
+
+// Recover a successful push even if the response or resolve mutation was lost.
+export async function recoverThreads(target, signal) {
+  const dir = revisionDir(target);
+  const path = join(dir, 'state.json');
+  if (!existsSync(path)) return;
+  return locked(dir, async () => {
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    if (record.sha !== target.head) return;
+    await finishThreads(target, record, dir, signal);
+    return record;
   });
 }
 
